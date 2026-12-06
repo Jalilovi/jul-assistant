@@ -1,3 +1,4 @@
+from math import sin, tau
 import queue
 import threading
 import tkinter as tk
@@ -5,8 +6,9 @@ from tkinter import messagebox
 import webbrowser
 
 from .assistant import Assistant
-from .settings import Settings
+from .settings import MODELS, Settings
 from .voice import LiveConversation, WakeDetector, wake_available
+from .wake_models import install_models, model_paths
 from .windows import acquire_instance, get_preference, set_preference, set_windows_startup
 
 BG = "#18191D"
@@ -48,6 +50,13 @@ class TrayApp:
         self.pending_text = None
         self.closing = False
         self.links = 0
+        self.installing_models = False
+        self.model_download_attempted = False
+        self.model_status = tk.StringVar(value="")
+        self.settings_window = None
+        self.open_animation_id = None
+        self.wake_animation_id = None
+        self.phase = 0
 
         warning = ""
         try:
@@ -79,7 +88,9 @@ class TrayApp:
         y = max(0, root.winfo_screenheight() - height - 86)
         root.geometry(f"{width}x{height}+{x}+{y}")
         root.protocol("WM_DELETE_WINDOW", self.hide_panel)
-        root.bind("<Escape>", lambda _: self.hide_panel())
+        root.bind("<Escape>", lambda _: self.leave_fullscreen())
+        root.bind("<F11>", lambda _: self.toggle_fullscreen())
+        root.bind("<Control-comma>", lambda _: self.open_settings())
 
         header = tk.Frame(root, bg=BG)
         header.pack(fill="x", padx=20, pady=(14, 8))
@@ -95,32 +106,40 @@ class TrayApp:
             pass
         tk.Label(header, text="Jül", font=("Georgia", 25), bg=BG, fg=TEXT).pack(side="left")
         self.button(header, "Tepsiye al", self.hide_panel).pack(side="right")
+        self.button(header, "Tam ekran", self.toggle_fullscreen).pack(side="right", padx=6)
+        self.button(header, "Ayarlar", self.open_settings).pack(side="right")
 
+        self.body = tk.Frame(root, bg=BG)
+        self.body.pack(fill="both", expand=True)
+        root.bind("<Configure>", self.resize_body)
         self.status = tk.StringVar(value="Hazır")
-        self.meter = tk.StringVar()
-        state = tk.Frame(root, bg=SURFACE, padx=13, pady=8)
+        self.is_speaking = False
+        state = tk.Frame(self.body, bg=SURFACE, padx=13, pady=8,
+                         highlightbackground=BORDER, highlightthickness=1)
         state.pack(fill="x", padx=20, pady=(0, 10))
         tk.Label(state, text="●", fg=COPPER, bg=SURFACE).pack(side="left")
         tk.Label(state, textvariable=self.status, fg=TEXT, bg=SURFACE,
                  font=(FONT, 10)).pack(side="left", padx=7)
-        tk.Label(state, textvariable=self.meter, fg=COPPER, bg=SURFACE,
-                 font=(FONT, 10, "bold")).pack(side="right")
+        self.wave = tk.Canvas(state, width=66, height=24, bg=SURFACE, highlightthickness=0)
+        self.wave.pack(side="right")
+        self.animate_wave()
 
-        self.feed = tk.Text(root, bg=BG, fg=TEXT, wrap="word", bd=0, highlightthickness=0,
+        self.feed = tk.Text(self.body, bg=BG, fg=TEXT, wrap="word", bd=0, highlightthickness=0,
                             width=1, height=1,
-                            font=(FONT, 11), padx=6, pady=4, spacing2=4, cursor="arrow")
-        self.feed.tag_configure("speaker", foreground=COPPER, font=(FONT, 10, "bold"))
+                            font=(FONT, 12), padx=12, pady=8, spacing2=4, cursor="arrow")
+        self.feed.tag_configure("speaker", foreground=COPPER, font=(FONT, 10, "bold"), spacing1=7)
+        self.feed.tag_configure("user", foreground="#E7C9B6", font=(FONT, 10, "bold"), spacing1=7)
         self.feed.tag_configure("card", background=SURFACE, foreground=TEXT,
                                 font=(FONT, 12, "bold"), lmargin1=10, lmargin2=10,
                                 spacing1=7, spacing3=8)
         self.feed.configure(state="disabled")
-        footer = tk.Frame(root, bg=BG)
+        footer = tk.Frame(self.body, bg=BG)
         footer.pack(side="bottom", fill="x", padx=20, pady=(0, 12))
         self.privacy = self.button(footer, "", self.toggle_privacy)
         self.privacy.pack(side="left")
         self.refresh_privacy()
 
-        composer = tk.Frame(root, bg=BG)
+        composer = tk.Frame(self.body, bg=BG)
         composer.pack(side="bottom", fill="x", padx=20, pady=(10, 7))
         self.entry = tk.Entry(composer, bg=SURFACE, fg=TEXT, insertbackground=TEXT, relief="flat",
                               width=1,
@@ -134,7 +153,48 @@ class TrayApp:
         self.mic.pack(side="left", padx=(8, 0))
 
         self.feed.pack(fill="both", expand=True, padx=20)
+        self.wake_canvas = tk.Canvas(root, width=172, height=172, bg=BG, highlightthickness=1,
+                                     highlightbackground=BORDER)
         self.add_message("Jül", "Bir soru yazabilir veya mikrofonu açıp konuşabilirsin.")
+
+    def resize_body(self, event):
+        if event.widget is self.root:
+            self.body.pack_configure(padx=max(0, (event.width - 1000) // 2))
+
+    def animate_wave(self):
+        self.wave.delete("all")
+        label = self.status.get()
+        active = self.is_speaking or label == "Dinliyor" or "bağlanıyor" in label
+        if active and self.assistant.settings.animations and self.root.state() != "withdrawn":
+            self.phase += 0.32
+        for index in range(7):
+            height = 2
+            if active:
+                height += 2 + abs(sin(self.phase + index * 0.85)) * (7 if self.is_speaking else 4)
+            x = 9 + 8 * index
+            self.wave.create_line(x, 12 - height, x, 12 + height, width=2,
+                                  fill=COPPER if active else BORDER, capstyle="round")
+        self.root.after(50 if active else 180, self.animate_wave)
+
+    def animate_open(self, step=0):
+        self.open_animation_id = None
+        self.root.attributes("-alpha", min(1.0, 0.68 + step * 0.065))
+        if step < 5:
+            self.open_animation_id = self.root.after(24, self.animate_open, step + 1)
+
+    def animate_wake(self, step=0):
+        self.wake_animation_id = None
+        self.wake_canvas.delete("all")
+        if step >= 20 or self.root.state() == "withdrawn":
+            self.wake_canvas.place_forget()
+            return
+        self.wake_canvas.place(relx=0.5, rely=0.45, anchor="center")
+        for offset, color in ((0, COPPER), (12, BORDER), (24, "#2C2728")):
+            radius = 28 + (step * 2 + offset) % 53
+            self.wake_canvas.create_oval(86 - radius, 86 - radius, 86 + radius, 86 + radius,
+                                         outline=color, width=2)
+        self.wake_canvas.create_text(86, 86, text="Jül", fill=TEXT, font=("Georgia", 28))
+        self.wake_animation_id = self.root.after(28, self.animate_wake, step + 1)
 
     def button(self, parent, label, callback, fill=SURFACE, foreground=TEXT, size=10):
         return tk.Button(parent, text=label, command=callback, bg=fill, fg=foreground,
@@ -169,12 +229,38 @@ class TrayApp:
         except OSError:
             self.add_message("Jül", "Windows başlangıç ayarı değiştirilemedi.")
 
-    def show_panel(self):
+    def show_panel(self, waking=False):
+        opening = self.root.state() == "withdrawn"
         self.root.deiconify()
+        if opening:
+            self.root.attributes("-fullscreen", self.assistant.settings.fullscreen)
+            if self.assistant.settings.animations:
+                self.animate_open()
+        if waking and self.assistant.settings.animations:
+            if self.wake_animation_id:
+                self.root.after_cancel(self.wake_animation_id)
+            self.animate_wake()
         self.root.lift()
         self.entry.focus_set()
 
+    def leave_fullscreen(self):
+        if self.root.attributes("-fullscreen"):
+            self.root.attributes("-fullscreen", False)
+        else:
+            self.hide_panel()
+
+    def toggle_fullscreen(self):
+        self.root.attributes("-fullscreen", not self.root.attributes("-fullscreen"))
+
     def hide_panel(self):
+        if self.open_animation_id:
+            self.root.after_cancel(self.open_animation_id)
+            self.open_animation_id = None
+        self.root.attributes("-alpha", 1.0)
+        if self.wake_animation_id:
+            self.root.after_cancel(self.wake_animation_id)
+            self.wake_animation_id = None
+        self.wake_canvas.place_forget()
         if self.tray:
             self.root.withdraw()
         else:
@@ -184,9 +270,108 @@ class TrayApp:
         label = "Uyandırma: açık" if self.wake_enabled else "Uyandırma: kapalı"
         self.privacy.configure(text=label)
 
+    def open_settings(self):
+        if self.settings_window and self.settings_window.winfo_exists():
+            self.settings_window.lift()
+            return
+        settings = self.assistant.settings
+        window = self.settings_window = tk.Toplevel(self.root)
+        window.title("Jül · Ayarlar")
+        window.configure(bg=BG)
+        window.transient(self.root)
+        window.resizable(False, False)
+        panel = tk.Frame(window, bg=BG, padx=22, pady=18)
+        panel.pack(fill="both", expand=True)
+        fields = {}
+        for row, (label, name, initial) in enumerate((
+            ("Yeni Gemini API anahtarı", "api_key", ""),
+            ("Yazılı sohbet modeli", "text_model", settings.text_model),
+            ("Sesli sohbet modeli", "live_model", settings.live_model),
+            ("Konuşma sonu beklemesi (ms)", "silence_ms", str(settings.silence_ms)),
+        )):
+            tk.Label(panel, text=label, bg=BG, fg=TEXT, anchor="w").grid(
+                row=row, column=0, sticky="w", pady=6, padx=(0, 12)
+            )
+            value = fields[name] = tk.StringVar(value=initial)
+            tk.Entry(panel, textvariable=value, bg=SURFACE, fg=TEXT, insertbackground=TEXT,
+                     relief="flat", width=34, show="*" if name == "api_key" else "").grid(
+                row=row, column=1, sticky="ew", ipady=5
+            )
+        toggles = {}
+        for row, (label, name, initial) in enumerate((
+            ("Tam ekran aç", "fullscreen", settings.fullscreen),
+            ("Geçiş ve uyanış animasyonları", "animations", settings.animations),
+            ("Windows ile başlat", "start_with_windows", self.startup_enabled),
+            ("Uyandırma sözcüklerini dinle", "wake_word_enabled", self.wake_enabled),
+        ), start=4):
+            value = toggles[name] = tk.BooleanVar(value=initial)
+            tk.Checkbutton(panel, text=label, variable=value, bg=BG, fg=TEXT,
+                           activebackground=BG, activeforeground=COPPER, selectcolor=SURFACE).grid(
+                row=row, column=0, columnspan=2, sticky="w", pady=3
+            )
+        tk.Label(panel, text="Ses: Charon · Türkçe", bg=BG, fg=DIM).grid(
+            row=8, column=0, sticky="w", pady=7
+        )
+        if not self.installing_models:
+            self.model_status.set(f"Uyandırma modelleri: {len(model_paths())}/{len(MODELS)}")
+        tk.Label(panel, textvariable=self.model_status, bg=BG, fg=DIM,
+                 wraplength=390, justify="left").grid(row=9, column=0, columnspan=2, sticky="w", pady=6)
+        self.button(panel, "Modelleri indir", self.download_models).grid(row=10, column=0, sticky="w")
+        error = tk.StringVar()
+        tk.Label(panel, textvariable=error, bg=BG, fg=COPPER,
+                 wraplength=400, justify="left").grid(row=11, column=0, columnspan=2, sticky="w")
+
+        def save():
+            options = {name: value.get() for name, value in toggles.items()}
+            options.update({name: value.get().strip() for name, value in fields.items()})
+            if not options["api_key"]:
+                del options["api_key"]
+            try:
+                options["silence_ms"] = int(options["silence_ms"])
+                if not options["text_model"] or not options["live_model"]:
+                    raise ValueError()
+                self.assistant.settings = Settings.save(options)
+            except (ValueError, OSError):
+                error.set("Model adlarını ve 700–2000 ms aralığını kontrol et. Ayarlar kaydedilemedi.")
+                return
+            self.startup_enabled = options["start_with_windows"]
+            self.wake_enabled = options["wake_word_enabled"]
+            self.save_preference("Startup", self.startup_enabled)
+            self.save_preference("WakeWord", self.wake_enabled)
+            self.refresh_privacy()
+            self.apply_startup()
+            self.voice_stop.set()
+            self.wake_stop.set()
+            self.pending_voice = False
+            self.root.attributes("-fullscreen", options["fullscreen"])
+            window.destroy()
+            self.start_wake()
+
+        self.button(panel, "Kaydet", save, fill=COPPER, foreground=BG).grid(row=10, column=1, sticky="e")
+        window.bind("<Escape>", lambda _: window.destroy())
+
+    def download_models(self):
+        if self.installing_models:
+            return
+        self.installing_models = self.model_download_attempted = True
+        self.model_status.set("Uyandırma modelleri hazırlanıyor")
+
+        def download():
+            try:
+                import vosk
+
+                install_models(lambda message: self.emit("model_progress", message))
+            except ImportError:
+                return "Vosk eksik. Python paketlerini kurmak için Kurulum.ps1’i çalıştır."
+            except Exception:
+                return "Model indirilemedi. Bağlantını kontrol edip Ayarlar’dan yeniden dene."
+            return None
+
+        self.launch_worker(download, "models_done")
+
     def add_message(self, label, message):
         self.feed.configure(state="normal")
-        self.feed.insert("end", f"{label}\n", "speaker")
+        self.feed.insert("end", f"{label}\n", "user" if label == "Sen" else "speaker")
         self.feed.insert("end", f"{message}\n\n")
         self.feed.configure(state="disabled")
         self.feed.see("end")
@@ -229,8 +414,11 @@ class TrayApp:
         if not self.assistant.settings.api_key:
             self.status.set("Hazır · Gemini anahtarı eksik")
             return
+        if len(model_paths()) < len(MODELS) and not self.model_download_attempted:
+            self.download_models()
         if not wake_available():
-            self.status.set("Hazır · Uyandırma modelleri eksik")
+            self.status.set("Uyandırma modelleri indiriliyor" if self.installing_models
+                            else "Uyandırma modelleri eksik · Ayarlar")
             return
         self.mode = "wake"
         self.status.set("Uyuyor · Uyan Jül")
@@ -264,8 +452,8 @@ class TrayApp:
         else:
             self.request_voice()
 
-    def request_voice(self):
-        self.show_panel()
+    def request_voice(self, waking=False):
+        self.show_panel(waking)
         if not self.assistant.settings.api_key:
             self.add_message("Jül", "Sesli sohbet için Gemini_API.json dosyasına API anahtarını ekle.")
             return
@@ -321,7 +509,16 @@ class TrayApp:
             if event == "status":
                 self.status.set(data)
             elif event == "playback":
-                self.meter.set("▂ ▅ ▃ ▇ ▂" if data else "")
+                self.is_speaking = bool(data)
+            elif event == "model_progress":
+                self.model_status.set(data)
+            elif event == "models_done":
+                self.installing_models = False
+                self.model_status.set(data or "Uyandırma modelleri hazır")
+                if not data:
+                    self.wake_stop.set()
+                    self.wake_detector = None
+                self.start_wake()
             elif event in ("assistant", "notice", "user"):
                 self.add_message("Sen" if event == "user" else "Jül", data)
                 if event == "notice" and self.root.state() == "withdrawn":
@@ -347,14 +544,14 @@ class TrayApp:
                     self.pending_text = None
                     self.start_text(message)
                 elif pending or (data and self.wake_enabled):
-                    self.request_voice()
+                    self.request_voice(waking=bool(data))
                 elif data is not None:
                     self.start_wake()
                 else:
                     self.status.set("Uyandırma kullanılamıyor")
             elif event == "voice_done":
                 self.mode = "idle"
-                self.meter.set("")
+                self.is_speaking = False
                 self.mic.configure(text="🎙")
                 self.start_wake()
             elif event == "text_done":

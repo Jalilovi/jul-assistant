@@ -4,7 +4,9 @@ from urllib.parse import urlsplit
 from .actions import ActionError, ActionResult, calculate, open_app, turkish_lower, weather
 
 RULES = (
-    "Sen Jül, Windows üzerinde çalışan bir kişisel asistansın. Türkçe ve kısa konuş. "
+    "Sen Jül, Windows üzerinde çalışan bir kişisel asistansın. Türkiye Türkçesi konuş. "
+    "Sesin doğal, sakin ve erkek sesidir. Tek bir sesle, kısa ve anlaşılır cevap ver. "
+    "Dolgu seslerini, arka plan konuşmalarını ve kendi sözlerini taklit etme. "
     "Hesaplamada calculate, gerçek hava verisinde weather, güncel veya kaynak isteyen "
     "araştırmada web_search kullan. open_app aracını yalnızca kullanıcı açıkça bir Windows "
     "uygulamasını açmanı isterse çağır. Dosya yolu, komut satırı, URL veya argüman gönderme. "
@@ -32,13 +34,26 @@ TOOLS = [{"function_declarations": [
 ]}]
 
 
+def provider_code(exc):
+    received = getattr(exc, "rcvd", None)
+    response = getattr(exc, "response", None)
+    return (getattr(received, "code", None) or getattr(exc, "code", None)
+            or getattr(response, "status_code", None))
+
+
 def provider_error(exc):
-    code = getattr(exc, "code", None)
-    if code in (400, 401, 403):
-        return "Gemini ayarlarını, API anahtarını ve model erişimini kontrol et."
+    code = provider_code(exc)
+    if code in (401, 403):
+        return f"Gemini erişimi reddedildi ({code}). API anahtarını ve projenin model erişimini kontrol et."
+    if code == 404:
+        return "Gemini modeli bulunamadı (404). Ayarlar’dan farklı bir model seç."
+    if code in (400, 1008):
+        return f"Gemini oturumu kabul etmedi ({code}). Ayarlar’daki model ve API anahtarını kontrol et."
     if code == 429:
         return "Gemini kotası doldu. Biraz sonra tekrar dene."
-    return "Gemini’ye şu anda ulaşamadım. İnternet bağlantısını ve model ayarını kontrol et."
+    if code in (500, 502, 503, 504, 1011, 1012, 1013):
+        return f"Gemini geçici olarak yanıt veremiyor ({code}). Biraz sonra tekrar dene."
+    return "Gemini bağlantısı kurulamadı. İnternet bağlantını kontrol edip yeniden dene."
 
 
 class Assistant:
@@ -159,5 +174,8 @@ class Assistant:
         except ImportError:
             return ActionResult("Web araştırması için requirements.txt paketlerini kur.")
         except Exception as exc:
+            if getattr(exc, "code", None) in (400, 403):
+                return ActionResult("Gemini bu proje için Google Search erişimi vermedi. "
+                                    "Modelin arama desteğini ve Google AI Studio faturalandırmasını kontrol et.")
             return ActionResult(provider_error(exc))
 

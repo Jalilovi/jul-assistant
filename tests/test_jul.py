@@ -3,13 +3,15 @@ from queue import Queue
 from tempfile import TemporaryDirectory
 from threading import Event
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 from urllib.error import URLError
+from zipfile import ZipFile
 
 from jul.actions import ActionError, ActionResult, calculate, open_app, weather
-from jul.assistant import Assistant
+from jul.assistant import Assistant, provider_error
 from jul.settings import Settings
-from jul.voice import LiveConversation, Playback, append_transcript
+from jul.voice import LiveConversation, Playback, ReconnectLive, append_transcript, live_config
+from jul.wake_models import unpack_model
 
 
 class CalculatorTests(unittest.TestCase):
@@ -79,6 +81,46 @@ class ToolTests(unittest.TestCase):
 
 
 class VoiceTests(unittest.TestCase):
+    def test_speaker_echo_is_blocked_until_after_playback(self):
+        conversation = LiveConversation(Assistant(Settings()), Mock(), Event(), Queue())
+        conversation.capture(b"before", 0, None, None)
+        self.assertEqual(conversation.audio_in.get_nowait(), b"before")
+        conversation.playback.add(b"abcd")
+        conversation.capture(b"echo", 0, None, None)
+        self.assertTrue(conversation.audio_in.empty())
+        with patch("jul.voice.time.monotonic", return_value=10):
+            conversation.playback.callback(bytearray(4), 2, None, None)
+        conversation.playback.finish()
+        self.assertTrue(conversation.playback.blocks_microphone(10.2))
+        self.assertFalse(conversation.playback.blocks_microphone(10.5))
+        with patch("jul.voice.time.monotonic", return_value=10.5):
+            conversation.capture(b"after", 0, None, None)
+        self.assertEqual(conversation.audio_in.get_nowait(), b"after")
+
+    def test_live_voice_and_resume_handle(self):
+        config = live_config(Settings(), "resume-test")
+        self.assertEqual(config.speech_config.voice_config.prebuilt_voice_config.voice_name, "Charon")
+        self.assertEqual(config.session_resumption.handle, "resume-test")
+        self.assertEqual(config.realtime_input_config.automatic_activity_detection.silence_duration_ms, 1700)
+
+    def test_live_reconnects_after_server_requests_new_connection(self):
+        conversation = LiveConversation(Assistant(Settings()), Mock(), Event(), Queue())
+        with (
+            patch.object(conversation, "connect", new=AsyncMock(side_effect=[ReconnectLive(), None])) as connect,
+            patch("jul.voice.asyncio.sleep", new=AsyncMock()),
+        ):
+            coroutine = conversation.run()
+            try:
+                with self.assertRaises(StopIteration):
+                    coroutine.send(None)
+            finally:
+                coroutine.close()
+        self.assertEqual(connect.await_count, 2)
+
+    def test_gemini_errors_distinguish_quota_and_model(self):
+        self.assertIn("kota", provider_error(Mock(code=429, rcvd=None)))
+        self.assertIn("404", provider_error(Mock(code=404, rcvd=None)))
+
     def test_transcript_and_playback(self):
         self.assertEqual(append_transcript("Peki", " yarın?"), "Peki yarın?")
         playback = Playback()
@@ -136,6 +178,32 @@ class VoiceTests(unittest.TestCase):
             path.write_text('{"silence_ms": "fast"}', encoding="utf-8")
             with self.assertRaises(ValueError):
                 Settings.load(path)
+
+    def test_settings_save_keeps_api_key_and_migrates_legacy_model(self):
+        with TemporaryDirectory() as directory, patch.dict("os.environ", {"GEMINI_API_KEY": ""}):
+            path = Path(directory) / "settings.json"
+            path.write_text('{"api_key": "example", "text_model": "gemini-2.5-flash"}', encoding="utf-8")
+            saved = Settings.save({"fullscreen": False}, path)
+            self.assertEqual(saved.api_key, "example")
+            self.assertEqual(saved.text_model, "gemini-3.5-flash-lite")
+            self.assertFalse(saved.fullscreen)
+
+    def test_model_archive_rejects_entries_outside_model(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            archive = root / "model.zip"
+            with ZipFile(archive, "w") as zipped:
+                zipped.writestr("model/am/final.mdl", "sample")
+                zipped.writestr("model/../outside", "rejected")
+            with self.assertRaises(ValueError):
+                unpack_model(archive, root, "model")
+            self.assertFalse((root / "outside").exists())
+            with ZipFile(archive, "w") as zipped:
+                zipped.writestr("model/final.mdl", "sample")
+                zipped.writestr("model/Gr.fst", "sample")
+                zipped.writestr("model/HCLr.fst", "sample")
+            unpack_model(archive, root, "model")
+            self.assertTrue((root / "model/final.mdl").is_file())
 
 
 if __name__ == "__main__":

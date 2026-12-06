@@ -5,12 +5,18 @@ import threading
 import time
 from collections import deque
 
-from .assistant import RULES, TOOLS, provider_error
-from .settings import MODELS, ROOT
+from .assistant import RULES, TOOLS, provider_code, provider_error
+from .settings import MODELS
+from .wake_models import model_paths
 
 INPUT_RATE = 16000
 OUTPUT_RATE = 24000
 IDLE_SECONDS = 120
+ECHO_TAIL = 0.45
+
+
+class ReconnectLive(Exception):
+    pass
 
 
 class WakeDetector:
@@ -19,12 +25,17 @@ class WakeDetector:
 
         vosk.SetLogLevel(-1)
         self.recognizers = []
+        paths = model_paths()
         for name, phrases in MODELS:
-            model = vosk.Model(str(ROOT / "models" / name))
+            if name not in paths:
+                continue
+            model = vosk.Model(str(paths[name]))
             recognizer = vosk.KaldiRecognizer(
                 model, INPUT_RATE, json.dumps(sorted(phrases | {"[unk]"}), ensure_ascii=False)
             )
             self.recognizers.append((model, recognizer, phrases))
+        if not self.recognizers:
+            raise FileNotFoundError("No Vosk model")
 
     def match(self, block):
         for _, recognizer, phrases in self.recognizers:
@@ -50,16 +61,18 @@ class WakeDetector:
 
 
 def wake_available():
-    return all((ROOT / "models" / name / "am" / "final.mdl").is_file() for name, _ in MODELS)
+    return bool(model_paths())
 
 
-def live_config(settings):
+def live_config(settings, handle=None):
     from google.genai import types
 
     return types.LiveConnectConfig(
         response_modalities=["AUDIO"],
         system_instruction=RULES,
         tools=TOOLS,
+        speech_config={"voice_config": {"prebuilt_voice_config": {"voice_name": "Charon"}}},
+        session_resumption={"handle": handle},
         input_audio_transcription={},
         output_audio_transcription={},
         realtime_input_config={"automatic_activity_detection": {
@@ -80,15 +93,28 @@ class Playback:
         self.chunks = deque()
         self.pending = bytearray()
         self.lock = threading.Lock()
+        self.streaming = False
+        self.quiet_after = 0.0
 
     def add(self, chunk):
         with self.lock:
+            self.streaming = True
             self.chunks.append(chunk)
+
+    def finish(self):
+        with self.lock:
+            self.streaming = False
 
     def clear(self):
         with self.lock:
             self.chunks.clear()
             self.pending.clear()
+            self.streaming = False
+
+    def blocks_microphone(self, now=None):
+        now = time.monotonic() if now is None else now
+        with self.lock:
+            return self.streaming or bool(self.chunks or self.pending) or now < self.quiet_after
 
     def playing(self):
         with self.lock:
@@ -100,6 +126,9 @@ class Playback:
                 self.pending.extend(self.chunks.popleft())
             chunk = self.pending[:len(outdata)]
             del self.pending[:len(chunk)]
+            if chunk:
+                delay = max(0, timing.outputBufferDacTime - timing.currentTime) if timing else 0
+                self.quiet_after = time.monotonic() + delay + len(chunk) / (2 * OUTPUT_RATE) + ECHO_TAIL
         outdata[:] = chunk + bytes(len(outdata) - len(chunk))
 
 
@@ -115,13 +144,21 @@ class LiveConversation:
         self.reply_text = ""
         self.user_was_shown = False
         self.last_activity = time.monotonic()
+        self.resume_handle = None
 
     def capture(self, data, frames, timing, status):
-        if not self.stop.is_set():
+        if not self.stop.is_set() and not self.playback.blocks_microphone():
             try:
                 self.audio_in.put_nowait(bytes(data))
             except queue.Full:
                 pass
+
+    def discard_audio(self):
+        while True:
+            try:
+                self.audio_in.get_nowait()
+            except queue.Empty:
+                return
 
     async def send(self, session):
         from google.genai import types
@@ -139,9 +176,10 @@ class LiveConversation:
             except queue.Empty:
                 await asyncio.sleep(0.015)
             else:
-                await session.send_realtime_input(audio=types.Blob(
-                    data=block, mime_type=f"audio/pcm;rate={INPUT_RATE}"
-                ))
+                if not self.playback.blocks_microphone() and not self.stop.is_set():
+                    await session.send_realtime_input(audio=types.Blob(
+                        data=block, mime_type=f"audio/pcm;rate={INPUT_RATE}"
+                    ))
 
     def show_user(self):
         if self.user_text.strip() and not self.user_was_shown:
@@ -159,7 +197,9 @@ class LiveConversation:
             self.assistant.history = history[-12:]
         self.user_text = self.reply_text = ""
         self.user_was_shown = False
-        self.emit("status", "Dinliyor")
+        self.playback.finish()
+        if not self.playback.blocks_microphone():
+            self.emit("status", "Dinliyor")
 
     async def receive(self, session):
         from google.genai import types
@@ -168,8 +208,17 @@ class LiveConversation:
             async for msg in session.receive():
                 if self.stop.is_set():
                     return
+                update = msg.session_resumption_update
+                if update and update.resumable and update.new_handle:
+                    self.resume_handle = update.new_handle
                 if msg.go_away:
-                    return
+                    self.playback.finish()
+                    deadline = time.monotonic() + 3.0
+                    while self.playback.blocks_microphone() and time.monotonic() < deadline:
+                        if self.stop.is_set():
+                            return
+                        await asyncio.sleep(0.05)
+                    raise ReconnectLive()
                 if msg.tool_call:
                     self.last_activity = time.monotonic()
                     self.show_user()
@@ -199,27 +248,28 @@ class LiveConversation:
                     self.user_text = append_transcript(self.user_text, content.input_transcription.text)
                 if content.output_transcription and content.output_transcription.text:
                     self.reply_text = append_transcript(self.reply_text, content.output_transcription.text)
-                if msg.data:
-                    self.emit("status", "Yanıtlıyor")
-                    self.playback.add(msg.data)
+                if audio := msg.data:
+                    self.playback.add(audio)
+                    self.discard_audio()
                 if content.turn_complete:
                     self.finish_turn()
 
     async def monitor(self):
         last = ""
         while not self.stop.is_set():
-            label = "Konuşuyor" if self.playback.playing() else ""
+            label = "Konuşuyor" if self.playback.blocks_microphone() else ""
             if last != label:
                 self.emit("playback", label)
+                self.emit("status", label or "Dinliyor")
                 last = label
             await asyncio.sleep(0.08)
 
-    async def run(self):
+    async def connect(self):
         import sounddevice as sd
         from google import genai
 
         self.emit("status", "Gemini’ye bağlanıyor")
-        config = live_config(self.assistant.settings)
+        config = live_config(self.assistant.settings, self.resume_handle)
         # Preserve relevant context when the user switches from text to speech.
         if self.assistant.city:
             config.system_instruction = RULES + "\nSon başarılı hava sorgusunun şehri: " + self.assistant.city
@@ -246,15 +296,34 @@ class LiveConversation:
                             task.cancel()
                         await asyncio.gather(*tasks, return_exceptions=True)
 
+    async def run(self):
+        for attempt in range(3):
+            if self.stop.is_set():
+                return
+            try:
+                await self.connect()
+                return
+            except Exception as exc:
+                code = provider_code(exc)
+                transient = isinstance(exc, (ReconnectLive, TimeoutError)) or code in (
+                    1001, 1006, 1011, 1012, 1013, 500, 502, 503, 504
+                )
+                if not transient or attempt == 2:
+                    raise
+                self.user_text = self.reply_text = ""
+                self.user_was_shown = False
+                self.discard_audio()
+                self.emit("playback", "")
+                self.emit("status", "Gemini’ye yeniden bağlanıyor")
+                await asyncio.sleep(0.65 * (attempt + 1))
+
     def start(self):
         try:
             asyncio.run(self.run())
         except ImportError:
             self.emit("notice", "Ses için önce requirements.txt paketlerini kur.")
         except Exception as exc:
-            if getattr(exc, "code", None) == 1008 or exc.__class__.__name__.startswith("ConnectionClosed"):
-                message = "Gemini ses bağlantısı kapandı. Model erişimini ve API anahtarını kontrol et."
-            elif exc.__class__.__name__ == "PortAudioError":
+            if exc.__class__.__name__ == "PortAudioError":
                 message = "Mikrofonu ve ses çıkışını Windows ses ayarlarından kontrol et."
             else:
                 message = provider_error(exc)

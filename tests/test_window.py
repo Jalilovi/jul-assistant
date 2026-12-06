@@ -1,4 +1,5 @@
 import tkinter as tk
+from dataclasses import replace
 import unittest
 from unittest.mock import patch
 
@@ -11,7 +12,7 @@ class WindowTests(unittest.TestCase):
         with (
             patch("jul.ui.acquire_instance", return_value=True),
             patch("jul.ui.get_preference", side_effect=lambda name, value: value),
-            patch.object(Settings, "load", return_value=Settings()),
+            patch.object(Settings, "load", return_value=Settings(fullscreen=False, animations=False)),
             patch.object(TrayApp, "make_tray"),
         ):
             try:
@@ -33,3 +34,21 @@ class WindowTests(unittest.TestCase):
         event, result = app.events.get(timeout=3)
         self.assertEqual(event, "text_done")
         self.assertEqual(result.text, "Sonuç: 36")
+
+        app.toggle_fullscreen()
+        app.root.update_idletasks()
+        self.assertTrue(app.root.attributes("-fullscreen"))
+        self.assertTrue(app.entry.winfo_ismapped())
+        app.open_settings()
+        app.root.update_idletasks()
+        self.assertTrue(app.settings_window.winfo_ismapped())
+        app.settings_window.destroy()
+        app.leave_fullscreen()
+        app.root.update_idletasks()
+        self.assertFalse(app.root.attributes("-fullscreen"))
+
+        app.assistant.settings = replace(app.assistant.settings, animations=True)
+        app.show_panel(waking=True)
+        app.root.update_idletasks()
+        self.assertTrue(app.wake_canvas.winfo_ismapped())
+        self.assertIsNotNone(app.wake_animation_id)
