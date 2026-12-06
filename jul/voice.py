@@ -1,13 +1,10 @@
 import asyncio
-import json
 import queue
 import threading
 import time
 from collections import deque
 
-from .assistant import RULES, TOOLS, provider_code, provider_error
-from .settings import MODELS
-from .wake_models import model_paths
+from .assistant import LIVE_TOOLS, RULES, control_command, provider_code, provider_error
 
 INPUT_RATE = 16000
 OUTPUT_RATE = 24000
@@ -19,58 +16,13 @@ class ReconnectLive(Exception):
     pass
 
 
-class WakeDetector:
-    def __init__(self):
-        import vosk
-
-        vosk.SetLogLevel(-1)
-        self.recognizers = []
-        paths = model_paths()
-        for name, phrases in MODELS:
-            if name not in paths:
-                continue
-            model = vosk.Model(str(paths[name]))
-            recognizer = vosk.KaldiRecognizer(
-                model, INPUT_RATE, json.dumps(sorted(phrases | {"[unk]"}), ensure_ascii=False)
-            )
-            self.recognizers.append((model, recognizer, phrases))
-        if not self.recognizers:
-            raise FileNotFoundError("No Vosk model")
-
-    def match(self, block):
-        for _, recognizer, phrases in self.recognizers:
-            if recognizer.AcceptWaveform(block):
-                result = json.loads(recognizer.Result()).get("text", "")
-            else:
-                result = json.loads(recognizer.PartialResult()).get("partial", "")
-            if result.strip() in phrases:
-                return True
-        return False
-
-    def wait(self, stop):
-        import sounddevice as sd
-
-        for _, recognizer, _ in self.recognizers:
-            recognizer.Reset()
-        with sd.RawInputStream(samplerate=INPUT_RATE, channels=1, dtype="int16", blocksize=800) as mic:
-            while not stop.is_set():
-                block, _ = mic.read(800)
-                if not stop.is_set() and self.match(bytes(block)):
-                    return True
-        return False
-
-
-def wake_available():
-    return bool(model_paths())
-
-
 def live_config(settings, handle=None):
     from google.genai import types
 
     return types.LiveConnectConfig(
         response_modalities=["AUDIO"],
         system_instruction=RULES,
-        tools=TOOLS,
+        tools=LIVE_TOOLS,
         speech_config={"voice_config": {"prebuilt_voice_config": {"voice_name": "Charon"}}},
         session_resumption={"handle": handle},
         input_audio_transcription={},
@@ -186,6 +138,15 @@ class LiveConversation:
             self.emit("user", self.user_text.strip())
             self.user_was_shown = True
 
+    def apply_control(self):
+        if command := control_command(self.user_text):
+            self.show_user()
+            self.stop.set()
+            self.playback.clear()
+            self.emit("assistant_control", command)
+            return True
+        return False
+
     def finish_turn(self):
         self.show_user()
         if self.reply_text.strip():
@@ -219,6 +180,12 @@ class LiveConversation:
                             return
                         await asyncio.sleep(0.05)
                     raise ReconnectLive()
+                content = msg.server_content
+                if content and content.input_transcription and content.input_transcription.text:
+                    transcript = content.input_transcription
+                    self.user_text = append_transcript(self.user_text, transcript.text)
+                    if transcript.finished and self.apply_control():
+                        return
                 if msg.tool_call:
                     self.last_activity = time.monotonic()
                     self.show_user()
@@ -227,25 +194,30 @@ class LiveConversation:
                     for call in msg.tool_call.function_calls or ():
                         if self.stop.is_set():
                             return
-                        result = await asyncio.to_thread(
-                            self.assistant.dispatch, call.name, dict(call.args or {})
-                        )
-                        if result.card or result.sources:
-                            self.emit("details", result)
+                        if call.name == "assistant_control":
+                            if self.apply_control():
+                                return
+                            result_text = "Yerel komut ses dökümünde doğrulanamadı. İşlem yapılmadı."
+                        else:
+                            result = await asyncio.to_thread(
+                                self.assistant.dispatch, call.name, dict(call.args or {})
+                            )
+                            result_text = result.text
+                            if result.card or result.sources:
+                                self.emit("details", result)
                         responses.append(types.FunctionResponse(
-                            id=call.id, name=call.name, response={"result": result.text}
+                            id=call.id, name=call.name, response={"result": result_text}
                         ))
                     if responses:
                         await session.send_tool_response(function_responses=responses)
-                content = msg.server_content
                 if not content:
                     continue
                 self.last_activity = time.monotonic()
                 if content.interrupted:
                     self.playback.clear()
                     self.finish_turn()
-                if content.input_transcription and content.input_transcription.text:
-                    self.user_text = append_transcript(self.user_text, content.input_transcription.text)
+                if content.turn_complete and self.apply_control():
+                    return
                 if content.output_transcription and content.output_transcription.text:
                     self.reply_text = append_transcript(self.reply_text, content.output_transcription.text)
                 if audio := msg.data:

@@ -5,13 +5,12 @@ from threading import Event
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 from urllib.error import URLError
-from zipfile import ZipFile
 
-from jul.actions import ActionError, ActionResult, calculate, open_app, weather
-from jul.assistant import Assistant, provider_error
+from jul.actions import ActionError, ActionResult, calculate, open_app, packaged_apps, weather
+from jul.assistant import Assistant, control_command, provider_error
 from jul.settings import Settings
 from jul.voice import LiveConversation, Playback, ReconnectLive, append_transcript, live_config
-from jul.wake_models import unpack_model
+from jul.wake_models import WakeAudio, is_wake_phrase
 
 
 class CalculatorTests(unittest.TestCase):
@@ -78,6 +77,23 @@ class ToolTests(unittest.TestCase):
             with self.assertRaises(ActionError):
                 open_app(query, apps, launch)
         self.assertEqual(launch.call_count, 1)
+
+    def test_notepad_uses_packaged_windows_app_for_both_names(self):
+        catalog = Mock(stdout='{"Name":"Notepad","AppID":"Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"}')
+        with patch("jul.actions.subprocess.run", return_value=catalog):
+            apps = packaged_apps()
+        launch = Mock()
+        for label in ("Not Defteri", "Notepad", "not defterini"):
+            open_app(label, apps, launch)
+        self.assertEqual(launch.call_count, 3)
+        self.assertEqual(launch.call_args.args, ("shell:AppsFolder\\Microsoft.WindowsNotepad_8wekyb3d8bbwe!App",))
+
+    def test_local_controls_from_reported_conversation(self):
+        self.assertEqual(control_command("Kendini kapatabilir misin?"), "quit")
+        self.assertEqual(control_command("Kendini kapatmanı istemiştim de neyse. Mikrofonumu kapatabilir misin peki?"), "mute")
+        self.assertEqual(control_command("Jül, uykuya geç."), "sleep")
+        for query in ("Bilgisayarı kapatabilir misin?", "Kendini kapatma", "mikrofonu nasıl kapatırım?"):
+            self.assertIsNone(control_command(query))
 
 
 class VoiceTests(unittest.TestCase):
@@ -170,6 +186,29 @@ class VoiceTests(unittest.TestCase):
         voice.playback.clear()
         self.assertFalse(voice.playback.playing())
 
+    def test_voice_mute_stops_capture_without_calling_gemini_tools(self):
+        from google.genai import types
+
+        emit, stop = Mock(), Event()
+        voice = LiveConversation(Assistant(Settings()), emit, stop, Queue())
+
+        class Session:
+            async def receive(self):
+                yield types.LiveServerMessage(server_content={
+                    "input_transcription": {"text": "Mikrofonumu kapatabilir misin?", "finished": True}
+                })
+
+        coroutine = voice.receive(Session())
+        try:
+            with self.assertRaises(StopIteration):
+                coroutine.send(None)
+        finally:
+            coroutine.close()
+        self.assertTrue(stop.is_set())
+        emit.assert_any_call("assistant_control", "mute")
+        voice.capture(b"audio", 0, None, None)
+        self.assertTrue(voice.audio_in.empty())
+
     def test_settings_validate_vad_timeout(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "settings.json"
@@ -188,22 +227,20 @@ class VoiceTests(unittest.TestCase):
             self.assertEqual(saved.text_model, "gemini-3.5-flash-lite")
             self.assertFalse(saved.fullscreen)
 
-    def test_model_archive_rejects_entries_outside_model(self):
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            archive = root / "model.zip"
-            with ZipFile(archive, "w") as zipped:
-                zipped.writestr("model/am/final.mdl", "sample")
-                zipped.writestr("model/../outside", "rejected")
-            with self.assertRaises(ValueError):
-                unpack_model(archive, root, "model")
-            self.assertFalse((root / "outside").exists())
-            with ZipFile(archive, "w") as zipped:
-                zipped.writestr("model/final.mdl", "sample")
-                zipped.writestr("model/Gr.fst", "sample")
-                zipped.writestr("model/HCLr.fst", "sample")
-            unpack_model(archive, root, "model")
-            self.assertTrue((root / "model/final.mdl").is_file())
+    def test_wake_requires_complete_phrase_and_filters_short_noises(self):
+        for text in ("Uyan Jül!", "Uyan Cül.", "Wake up, Jewel."):
+            self.assertTrue(is_wake_phrase(text))
+        for text in ("Jül", "uyan", "wake up", "bugün uyan Jül dedim"):
+            self.assertFalse(is_wake_phrase(text))
+        speech = WakeAudio()
+        self.assertIsNone(speech.add(b"noise", 500))
+        for _ in range(8):
+            self.assertIsNone(speech.add(b"quiet", 0))
+        for _ in range(12):
+            self.assertIsNone(speech.add(b"speech", 500))
+        for _ in range(7):
+            self.assertIsNone(speech.add(b"quiet", 0))
+        self.assertIn(b"speech", speech.add(b"quiet", 0))
 
 
 if __name__ == "__main__":

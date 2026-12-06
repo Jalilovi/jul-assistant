@@ -12,6 +12,7 @@ class WindowTests(unittest.TestCase):
         with (
             patch("jul.ui.acquire_instance", return_value=True),
             patch("jul.ui.get_preference", side_effect=lambda name, value: value),
+            patch("jul.ui.listen_hotkey"),
             patch.object(Settings, "load", return_value=Settings(fullscreen=False, animations=False)),
             patch.object(TrayApp, "make_tray"),
         ):
@@ -52,3 +53,10 @@ class WindowTests(unittest.TestCase):
         app.root.update_idletasks()
         self.assertTrue(app.wake_canvas.winfo_ismapped())
         self.assertIsNotNone(app.wake_animation_id)
+        app.mode = "live"
+        app.entry.insert(0, "Mikrofonumu kapatabilir misin?")
+        with patch.object(app, "save_preference"):
+            app.send_text()
+        self.assertTrue(app.voice_stop.is_set())
+        self.assertFalse(app.wake_enabled)
+        self.assertTrue(app.text_inbox.empty())

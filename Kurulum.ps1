@@ -18,7 +18,7 @@ if (-not (Test-Path -LiteralPath 'Gemini_API.json')) {
 if (-not $SkipWakeModels) {
     & $julPython -m jul.wake_models
     if ($LASTEXITCODE -ne 0) {
-        Write-Warning 'Uyandirma modelleri indirilemedi. Jul > Ayarlar > Modelleri indir ile tekrar dene.'
+        Write-Warning 'Whisper modeli indirilemedi. Jul > Ayarlar > Modelleri indir ile tekrar dene.'
     }
 }
 

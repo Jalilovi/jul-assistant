@@ -7,10 +7,6 @@ from tempfile import NamedTemporaryFile
 ROOT = Path(__file__).resolve().parent.parent
 LOCAL_CONFIG = ROOT / "Gemini_API.json"
 DEFAULT_TEXT_MODEL = "gemini-3.5-flash-lite"
-MODELS = (
-    ("vosk-model-small-tr-0.3", frozenset(("uyan jül", "uyan cül", "uyan jul", "uyan gül"))),
-    ("vosk-model-small-en-us-0.15", frozenset(("wake up jul", "wake up jewel", "wake up jules"))),
-)
 
 
 @dataclass(frozen=True)

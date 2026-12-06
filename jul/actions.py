@@ -4,6 +4,7 @@ import math
 import operator
 import os
 import re
+import subprocess
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from urllib.parse import urlencode
@@ -114,11 +115,46 @@ BUILT_INS = {
     "dosya gezgini": "explorer.exe", "paint": "mspaint.exe", "boya": "mspaint.exe",
 }
 
+ALIASES = {
+    "notepad": "not defteri", "notepad.exe": "not defteri",
+    "not defterini": "not defteri", "windows notepad": "not defteri",
+    "chrome": "google chrome", "krom": "google chrome", "kromu": "google chrome",
+}
+APP_ID = re.compile(r"[A-Za-z0-9_.-]+![A-Za-z0-9_.-]+")
+SYSTEM_ROOT = Path(os.environ.get("SystemRoot", r"C:\Windows"))
+
+
+def packaged_apps():
+    shell = SYSTEM_ROOT / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    try:
+        process = subprocess.run(
+            [str(shell), "-NoProfile", "-NonInteractive", "-Command",
+             "[Console]::OutputEncoding=[Text.UTF8Encoding]::new(); "
+             "@(Get-StartApps | Select-Object Name,AppID) | ConvertTo-Json -Compress"],
+            capture_output=True, encoding="utf-8-sig", errors="replace", timeout=12, check=True,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        rows = json.loads(process.stdout)
+    except (AttributeError, OSError, ValueError, subprocess.SubprocessError):
+        return {}
+    if isinstance(rows, dict):
+        rows = [rows]
+    apps = {}
+    for row in rows or []:
+        name, app_id = row.get("Name"), row.get("AppID")
+        if not name or not app_id or not APP_ID.fullmatch(app_id):
+            continue
+        key = turkish_lower(name)
+        if app_id.lower().startswith("microsoft.windowsnotepad_"):
+            key = "not defteri"
+        apps[key] = f"shell:AppsFolder\\{app_id}"
+    return apps
+
 
 def installed_apps():
     if os.name != "nt":
         return {}
-    apps = {name: Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / exe
+    apps = {name: SYSTEM_ROOT / "System32" / exe
             for name, exe in BUILT_INS.items()}
     for base in ("APPDATA", "PROGRAMDATA"):
         if not os.environ.get(base):
@@ -127,20 +163,31 @@ def installed_apps():
         for shortcut in sorted(programs.rglob("*.lnk")):
             if not shortcut.is_symlink():
                 apps.setdefault(turkish_lower(shortcut.stem), shortcut)
-    return {name: path for name, path in apps.items() if path.is_file()}
+    return {name: path for name, path in apps.items() if path.is_file()} | packaged_apps()
+
+
+def launch_target(target):
+    path = str(target)
+    if path.startswith("shell:AppsFolder\\"):
+        subprocess.Popen([str(SYSTEM_ROOT / "explorer.exe"), path])
+    else:
+        os.startfile(path)
 
 
 def open_app(name, apps=None, launch=None):
     if not isinstance(name, str) or not 1 <= len(name) <= 100:
         raise ActionError("Açılacak uygulamanın adını söyle.")
     apps = installed_apps() if apps is None else apps
-    name = turkish_lower(name.strip())
+    name = re.sub(r"['’](?:y?[ıiuü]|n[ıiuü])$", "", turkish_lower(name.strip()))
+    if not name:
+        raise ActionError("Açılacak uygulamanın adını söyle.")
+    name = ALIASES.get(name, name)
     matches = [name] if name in apps else [label for label in apps if name in label]
     if len(matches) != 1:
         hint = f" Hangisini açayım? {', '.join(matches[:5])}." if matches else ""
         raise ActionError(f"Tek bir yüklü uygulama eşleştiremedim.{hint}")
     try:
-        launcher = launch or getattr(os, "startfile")
+        launcher = launch or launch_target
         launcher(str(apps[matches[0]]))
     except (OSError, AttributeError) as exc:
         raise ActionError("Windows uygulamayı açamadı.") from exc

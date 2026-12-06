@@ -60,3 +60,27 @@ def acquire_instance():
     handle = kernel.CreateMutexW(None, False, r"Local\JulAssistantV1")
     return handle if ctypes.get_last_error() != 183 else None
 
+
+def listen_hotkey(stop, callback, report):
+    if os.name != "nt":
+        report(False)
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    hotkey_id, wm_hotkey = 1, 0x0312
+    control_alt_no_repeat = 0x0002 | 0x0001 | 0x4000
+    registered = user32.RegisterHotKey(None, hotkey_id, control_alt_no_repeat, ord("J"))
+    report(bool(registered))
+    if not registered:
+        return
+    try:
+        msg = wintypes.MSG()
+        while not stop.wait(0.05):
+            if user32.PeekMessageW(ctypes.byref(msg), None, wm_hotkey, wm_hotkey, 1):
+                if msg.wParam == hotkey_id:
+                    callback()
+    finally:
+        user32.UnregisterHotKey(None, hotkey_id)
+

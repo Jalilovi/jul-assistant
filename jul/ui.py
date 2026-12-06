@@ -5,11 +5,11 @@ import tkinter as tk
 from tkinter import messagebox
 import webbrowser
 
-from .assistant import Assistant
-from .settings import MODELS, Settings
-from .voice import LiveConversation, WakeDetector, wake_available
-from .wake_models import install_models, model_paths
-from .windows import acquire_instance, get_preference, set_preference, set_windows_startup
+from .assistant import CONTROL_MESSAGES, Assistant, control_command
+from .settings import Settings
+from .voice import LiveConversation
+from .wake_models import WakeDetector, install_models, wake_available
+from .windows import acquire_instance, get_preference, listen_hotkey, set_preference, set_windows_startup
 
 BG = "#18191D"
 SURFACE = "#242327"
@@ -44,6 +44,7 @@ class TrayApp:
         self.text_inbox = queue.Queue(maxsize=4)
         self.voice_stop = threading.Event()
         self.wake_stop = threading.Event()
+        self.hotkey_stop = threading.Event()
         self.wake_detector = None
         self.mode = "idle"
         self.pending_voice = False
@@ -53,6 +54,7 @@ class TrayApp:
         self.installing_models = False
         self.model_download_attempted = False
         self.model_status = tk.StringVar(value="")
+        self.hotkey_status = tk.StringVar(value="Uyandırma kısayolu: Ctrl+Alt+J")
         self.settings_window = None
         self.open_animation_id = None
         self.wake_animation_id = None
@@ -70,6 +72,9 @@ class TrayApp:
         self.startup_enabled = get_preference("Startup", settings.start_with_windows)
         self.build_panel()
         self.make_tray()
+        threading.Thread(target=listen_hotkey, args=(self.hotkey_stop, lambda: self.emit("hotkey"),
+                                                    lambda ready: self.emit("hotkey_ready", ready)),
+                         daemon=True).start()
         if not hidden or not self.tray:
             self.show_panel()
         if warning:
@@ -210,6 +215,7 @@ class TrayApp:
 
             self.tray = pystray.Icon("jul", icon_image(), "Jül", pystray.Menu(
                 pystray.MenuItem("Jül’ü göster", lambda *_: self.emit("show"), default=True),
+                pystray.MenuItem("Sesli sohbeti başlat", lambda *_: self.emit("hotkey")),
                 pystray.MenuItem("Uyandırma mikrofonu", lambda *_: self.emit("privacy"),
                                   checked=lambda _: self.wake_enabled),
                 pystray.MenuItem("Windows ile başlat", lambda *_: self.emit("startup"),
@@ -312,8 +318,11 @@ class TrayApp:
         tk.Label(panel, text="Ses: Charon · Türkçe", bg=BG, fg=DIM).grid(
             row=8, column=0, sticky="w", pady=7
         )
+        tk.Label(panel, textvariable=self.hotkey_status, bg=BG, fg=DIM).grid(
+            row=8, column=1, sticky="e", pady=7
+        )
         if not self.installing_models:
-            self.model_status.set(f"Uyandırma modelleri: {len(model_paths())}/{len(MODELS)}")
+            self.model_status.set("Whisper modeli hazır" if wake_available() else "Whisper modeli eksik")
         tk.Label(panel, textvariable=self.model_status, bg=BG, fg=DIM,
                  wraplength=390, justify="left").grid(row=9, column=0, columnspan=2, sticky="w", pady=6)
         self.button(panel, "Modelleri indir", self.download_models).grid(row=10, column=0, sticky="w")
@@ -358,11 +367,9 @@ class TrayApp:
 
         def download():
             try:
-                import vosk
-
                 install_models(lambda message: self.emit("model_progress", message))
             except ImportError:
-                return "Vosk eksik. Python paketlerini kurmak için Kurulum.ps1’i çalıştır."
+                return "Whisper paketi eksik. Güncel Kurulum.ps1’i çalıştır."
             except Exception:
                 return "Model indirilemedi. Bağlantını kontrol edip Ayarlar’dan yeniden dene."
             return None
@@ -414,7 +421,7 @@ class TrayApp:
         if not self.assistant.settings.api_key:
             self.status.set("Hazır · Gemini anahtarı eksik")
             return
-        if len(model_paths()) < len(MODELS) and not self.model_download_attempted:
+        if not wake_available() and not self.model_download_attempted:
             self.download_models()
         if not wake_available():
             self.status.set("Uyandırma modelleri indiriliyor" if self.installing_models
@@ -430,7 +437,7 @@ class TrayApp:
                     self.wake_detector = WakeDetector()
                 return self.wake_detector.wait(self.wake_stop)
             except Exception:
-                self.emit("notice", "Uyandırma mikrofonunu veya Vosk modellerini kontrol et.")
+                self.emit("notice", "Whisper başlatılamadı. Windows mikrofonunu kontrol et veya Ctrl+Alt+J ile aç.")
                 return None
 
         self.launch_worker(wait, "wake_done")
@@ -476,6 +483,9 @@ class TrayApp:
             return
         self.entry.delete(0, "end")
         self.add_message("Sen", message)
+        if command := control_command(message):
+            self.apply_control(command)
+            return
         if self.mode == "live":
             try:
                 self.text_inbox.put_nowait(message)
@@ -488,6 +498,20 @@ class TrayApp:
             self.wake_stop.set()
             return
         self.start_text(message)
+
+    def apply_control(self, command):
+        self.add_message("Jül", CONTROL_MESSAGES[command])
+        if command == "quit":
+            self.shutdown()
+            return
+        self.pending_voice = False
+        self.voice_stop.set()
+        if command == "mute":
+            self.wake_enabled = False
+            self.save_preference("WakeWord", False)
+            self.refresh_privacy()
+            self.wake_stop.set()
+        self.start_wake()
 
     def start_text(self, message):
         self.mode = "text"
@@ -508,6 +532,15 @@ class TrayApp:
                 break
             if event == "status":
                 self.status.set(data)
+            elif event == "assistant_control":
+                self.apply_control(data)
+            elif event == "hotkey":
+                if self.mode == "live":
+                    self.show_panel()
+                else:
+                    self.request_voice(waking=True)
+            elif event == "hotkey_ready" and not data:
+                self.hotkey_status.set("Kısayol kullanılamıyor · Tepsiden başlat")
             elif event == "playback":
                 self.is_speaking = bool(data)
             elif event == "model_progress":
@@ -567,6 +600,7 @@ class TrayApp:
         self.closing = True
         self.wake_stop.set()
         self.voice_stop.set()
+        self.hotkey_stop.set()
         if self.tray:
             self.tray.stop()
         self.root.destroy()
