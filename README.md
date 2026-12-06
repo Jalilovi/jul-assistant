@@ -24,6 +24,8 @@ Jül, Windows için Türkçe, sesli bir kişisel asistan. Windows tepsisinde bek
 
 ## Ses ve veri
 
+- **Uyandırma modelleri eksik** görünürse `Kurulum.ps1` komutunu `-SkipWakeModels` eklemeden çalıştırıp Jül’ü tepsiden tamamen kapat ve yeniden aç. Modeller eksikken de mikrofon düğmesiyle sesli sohbet başlatabilirsin. Elle sesli sohbet ve genel yazılı sohbet için Gemini anahtarı gerekir.
+
 - Boştayken iki uyandırma sözü Vosk ile bilgisayarda aranır. Jül uyandıktan sonra canlı mikrofon sesi Gemini’ye gider. Mikrofonu tamamen kapatmak için **Uyandırma: kapalı** durumuna geç ve varsa canlı oturumu sonlandır. Ham ses diske yazılmaz.
 - Jül konuşma bitişini otomatik algılar. Varsayılan sessizlik süresi 1500 ms. Erken yanıt verirse `Gemini_API.json` içindeki `silence_ms` ayarını yükselt. Uyanınca panelin “Dinliyor” durumuna gelmesini bekle. Kulaklık, Jül’ün kendi sesinin mikrofona geri girmesini azaltır.
 - Paneldeki kare düğme canlı oturumu kapatır. İki dakika sesli sohbet etkinliği görülmezse Jül yeniden tepside uyandırma sözünü bekler. Çıkış için tepsi menüsünü kullan.

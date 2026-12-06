@@ -1,0 +1,35 @@
+import tkinter as tk
+import unittest
+from unittest.mock import patch
+
+from jul.settings import Settings
+from jul.ui import TrayApp
+
+
+class WindowTests(unittest.TestCase):
+    def test_small_panel_reserves_space_for_text_and_microphone(self):
+        with (
+            patch("jul.ui.acquire_instance", return_value=True),
+            patch("jul.ui.get_preference", side_effect=lambda name, value: value),
+            patch.object(Settings, "load", return_value=Settings()),
+            patch.object(TrayApp, "make_tray"),
+        ):
+            try:
+                app = TrayApp()
+            except tk.TclError as exc:
+                self.skipTest(f"Tk display unavailable: {exc}")
+        self.addCleanup(app.shutdown)
+        for width, height in ((365, 440), (445, 585)):
+            with self.subTest(width=width, height=height):
+                app.root.geometry(f"{width}x{height}")
+                app.root.update_idletasks()
+                self.assertTrue(app.entry.winfo_ismapped())
+                self.assertTrue(app.mic.winfo_ismapped())
+                self.assertTrue(app.privacy.winfo_ismapped())
+                self.assertGreater(app.entry.winfo_width(), 100)
+
+        app.entry.insert(0, "240 * %15")
+        app.send_text()
+        event, result = app.events.get(timeout=3)
+        self.assertEqual(event, "text_done")
+        self.assertEqual(result.text, "Sonuç: 36")

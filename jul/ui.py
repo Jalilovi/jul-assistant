@@ -107,18 +107,23 @@ class TrayApp:
                  font=(FONT, 10, "bold")).pack(side="right")
 
         self.feed = tk.Text(root, bg=BG, fg=TEXT, wrap="word", bd=0, highlightthickness=0,
+                            width=1, height=1,
                             font=(FONT, 11), padx=6, pady=4, spacing2=4, cursor="arrow")
-        self.feed.pack(fill="both", expand=True, padx=20)
         self.feed.tag_configure("speaker", foreground=COPPER, font=(FONT, 10, "bold"))
         self.feed.tag_configure("card", background=SURFACE, foreground=TEXT,
                                 font=(FONT, 12, "bold"), lmargin1=10, lmargin2=10,
                                 spacing1=7, spacing3=8)
         self.feed.configure(state="disabled")
-        self.add_message("Jül", "Bir soru yazabilir veya mikrofonu açıp konuşabilirsin.")
+        footer = tk.Frame(root, bg=BG)
+        footer.pack(side="bottom", fill="x", padx=20, pady=(0, 12))
+        self.privacy = self.button(footer, "", self.toggle_privacy)
+        self.privacy.pack(side="left")
+        self.refresh_privacy()
 
         composer = tk.Frame(root, bg=BG)
-        composer.pack(fill="x", padx=20, pady=(10, 7))
+        composer.pack(side="bottom", fill="x", padx=20, pady=(10, 7))
         self.entry = tk.Entry(composer, bg=SURFACE, fg=TEXT, insertbackground=TEXT, relief="flat",
+                              width=1,
                               highlightthickness=1, highlightbackground=BORDER,
                               highlightcolor=COPPER, font=(FONT, 11))
         self.entry.pack(side="left", fill="both", expand=True, ipady=10)
@@ -128,11 +133,8 @@ class TrayApp:
                                foreground=BG, size=20)
         self.mic.pack(side="left", padx=(8, 0))
 
-        footer = tk.Frame(root, bg=BG)
-        footer.pack(fill="x", padx=20, pady=(0, 12))
-        self.privacy = self.button(footer, "", self.toggle_privacy)
-        self.privacy.pack(side="left")
-        self.refresh_privacy()
+        self.feed.pack(fill="both", expand=True, padx=20)
+        self.add_message("Jül", "Bir soru yazabilir veya mikrofonu açıp konuşabilirsin.")
 
     def button(self, parent, label, callback, fill=SURFACE, foreground=TEXT, size=10):
         return tk.Button(parent, text=label, command=callback, bg=fill, fg=foreground,
@@ -170,6 +172,7 @@ class TrayApp:
     def show_panel(self):
         self.root.deiconify()
         self.root.lift()
+        self.entry.focus_set()
 
     def hide_panel(self):
         if self.tray:
@@ -223,11 +226,11 @@ class TrayApp:
         if not self.wake_enabled:
             self.status.set("Uyandırma kapalı")
             return
-        if not wake_available():
-            self.status.set("Hazır · Uyandırma modelleri eksik")
-            return
         if not self.assistant.settings.api_key:
             self.status.set("Hazır · Gemini anahtarı eksik")
+            return
+        if not wake_available():
+            self.status.set("Hazır · Uyandırma modelleri eksik")
             return
         self.mode = "wake"
         self.status.set("Uyuyor · Uyan Jül")
