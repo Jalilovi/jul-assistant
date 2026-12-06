@@ -1,0 +1,5 @@
+google-genai>=2.8.0,<3
+sounddevice>=0.5.3,<0.6
+vosk==0.3.45
+pystray==0.19.5
+Pillow>=11,<13

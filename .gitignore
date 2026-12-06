@@ -1,0 +1,7 @@
+Gemini_API.json
+models/
+.venv/
+__pycache__/
+*.pyc
+.env
+

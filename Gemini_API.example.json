@@ -1,0 +1,8 @@
+{
+  "api_key": "",
+  "live_model": "gemini-3.1-flash-live-preview",
+  "text_model": "gemini-2.5-flash",
+  "silence_ms": 1500,
+  "start_with_windows": true,
+  "wake_word_enabled": true
+}
