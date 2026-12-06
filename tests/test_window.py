@@ -20,7 +20,7 @@ class WindowTests(unittest.TestCase):
                 app = TrayApp()
             except tk.TclError as exc:
                 self.skipTest(f"Tk display unavailable: {exc}")
-        self.addCleanup(app.shutdown)
+        self.addCleanup(lambda: app.finish_shutdown() if app.root.winfo_exists() else None)
         for width, height in ((365, 440), (445, 585)):
             with self.subTest(width=width, height=height):
                 app.root.geometry(f"{width}x{height}")
@@ -60,3 +60,10 @@ class WindowTests(unittest.TestCase):
         self.assertTrue(app.voice_stop.is_set())
         self.assertFalse(app.wake_enabled)
         self.assertTrue(app.text_inbox.empty())
+
+        with patch.object(app, "finish_shutdown") as finish:
+            app.shutdown()
+            self.assertTrue(app.root.winfo_exists())
+            finish.assert_not_called()
+            app.fade_close(14)
+            finish.assert_called_once()

@@ -32,6 +32,7 @@ def is_wake_phrase(text):
     return words in {
         "uyan jul", "uyan cul", "uyan gul", "uyan jules",
         "wake up jul", "wake up jules", "wake up jewel",
+        "uyan", "kalk", "arise", "kalk jul", "kalk cul", "arise jul", "arise jewel", "arise jules",
     }
 
 

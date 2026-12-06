@@ -18,6 +18,10 @@ Jül, Windows için Türkçe, sesli bir kişisel asistan. Windows tepsisinde bek
 
 ## Demo
 
+- **“Seni kim yaptı?”** Jül’ün yaratıcısını **Sezo (Jalilovi)** olarak tanıtır. Google Gemini sesli ve yazılı sohbet motorudur.
+- **“Saat kaç?”** Windows’un yerel saatini verir. **“Gürcistan’da saat kaç?”** Tiflis saat diliminden hesaplanır.
+- **“Beş dakika sonra biyoloji çalışmayı hatırlat”**, **“Yarın saat 07:00 için alarm kur”**, **“Alarmları listele”** ve **“Alarmı 2 iptal et”** komutları kayıtları yerel olarak yönetir. Jül tepside açıkken ses ve Windows bildirimi verir. Kapalıyken süresi gelen kayıtları sonraki açılışta bildirir.
+
 - **“Uyan Jül” → “Tiflis’te bugün hava nasıl?” → “Peki yarın?”** Panelde “Dinliyor” görünce konuş. Cevabı sesli dinle ve hava kartını kontrol et. Aynı iki hava sorusunu yazıyla da deneyebilirsin.
 - **`240 * %15`** yaz. Sonuç `36`. Hesap makinesi ve yazıyla hava durumu Gemini anahtarı olmadan kullanılabilir. Hava için internet gerekir.
 - **“Webde Python 3.12’nin yeniliklerini araştır.”** Sonuçla birlikte tıklanabilir kaynaklar görünür. **“Not Defteri’ni aç.”** komutu, eşleşen Windows uygulamasını açar.
@@ -25,6 +29,9 @@ Jül, Windows için Türkçe, sesli bir kişisel asistan. Windows tepsisinde bek
 - **“Mikrofonumu kapatabilir misin?”** Jül’ün sesli oturumunu ve uyandırma dinlemesini kapatır. **“Uykuya geç”** oturumu bitirir. **“Kendini kapatabilir misin?”** Jül uygulamasından çıkar. Bu üç komutu yazıyla da kullanabilirsin.
 
 ## Ses ve veri
+
+- Uyandırma sözleri arasında **Uyan Jül**, **Wake Up Jul**, **Uyan**, **Kalk**, **Kalk Jül** ve **Arise** bulunur. **“Kapan”** komutu, animasyonlar açıksa paneli soluklaştırarak uygulamadan çıkar.
+- İnternet araştırması önce Gemini’nin kaynaklandırmasını kullanır. Erişim yoksa isteğe bağlı Brave anahtarıyla web sonuçlarını, o da yoksa Vikipedi kaynaklarıyla tarayıcı arama bağlantısını gösterir. Brave anahtarını **Ayarlar**’dan veya `BRAVE_SEARCH_API_KEY` ile ekleyebilirsin.
 
 - Jül, uyandırma açık ve anahtar hazırken eksik Whisper modelini indirmeyi dener. Kesilirse **Ayarlar → Modelleri indir** ile yeniden dene. Yaklaşık 148 MB boyutundaki model `%LOCALAPPDATA%\JulAssistant\whisper-base` dizininde saklanır. Model beklerken, Jül açıksa **Ctrl+Alt+J** veya mikrofon düğmesiyle sesli oturum açabilirsin.
 

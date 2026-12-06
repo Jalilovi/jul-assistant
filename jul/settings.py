@@ -12,6 +12,7 @@ DEFAULT_TEXT_MODEL = "gemini-3.5-flash-lite"
 @dataclass(frozen=True)
 class Settings:
     api_key: str = ""
+    brave_search_api_key: str = ""
     live_model: str = "gemini-3.1-flash-live-preview"
     text_model: str = DEFAULT_TEXT_MODEL
     silence_ms: int = 1700
@@ -26,7 +27,7 @@ class Settings:
         if not isinstance(data, dict):
             raise ValueError("Ayarlar bir JSON nesnesi olmalı.")
         options = {name: data[name] for name in cls.__dataclass_fields__ if name in data}
-        for name in ("api_key", "live_model", "text_model"):
+        for name in ("api_key", "brave_search_api_key", "live_model", "text_model"):
             if name in options and not isinstance(options[name], str):
                 raise ValueError("Anahtar ve model alanları metin olmalı.")
         for name in ("start_with_windows", "wake_word_enabled", "fullscreen", "animations"):
@@ -37,6 +38,9 @@ class Settings:
         ):
             raise ValueError("silence_ms 700 ile 2000 arasında bir tam sayı olmalı.")
         options["api_key"] = (os.environ.get("GEMINI_API_KEY") or options.get("api_key", "")).strip()
+        options["brave_search_api_key"] = (
+            os.environ.get("BRAVE_SEARCH_API_KEY") or options.get("brave_search_api_key", "")
+        ).strip()
         if options.get("text_model") == "gemini-2.5-flash":
             options["text_model"] = DEFAULT_TEXT_MODEL
         return cls(**options)

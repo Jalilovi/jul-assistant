@@ -1,5 +1,6 @@
 from math import sin, tau
 import queue
+import sqlite3
 import threading
 import tkinter as tk
 from tkinter import messagebox
@@ -45,6 +46,7 @@ class TrayApp:
         self.voice_stop = threading.Event()
         self.wake_stop = threading.Event()
         self.hotkey_stop = threading.Event()
+        self.live_voice = None
         self.wake_detector = None
         self.mode = "idle"
         self.pending_voice = False
@@ -82,6 +84,7 @@ class TrayApp:
         self.apply_startup()
         self.root.after(50, self.poll)
         self.root.after(200, self.start_wake)
+        self.root.after(1000, self.check_alerts)
 
     def build_panel(self):
         root = self.root
@@ -258,6 +261,33 @@ class TrayApp:
     def toggle_fullscreen(self):
         self.root.attributes("-fullscreen", not self.root.attributes("-fullscreen"))
 
+    def check_alerts(self):
+        if self.closing:
+            return
+        try:
+            for _, kind, label in self.assistant.alerts.pop_due():
+                title = "Alarm" if kind == "alarm" else "Hatırlatıcı"
+                self.add_message("Jül", f"{title} · {label}" if label != title else title)
+                if self.tray:
+                    try:
+                        self.tray.notify(label, f"Jül · {title}")
+                    except (NotImplementedError, OSError):
+                        self.show_panel()
+                else:
+                    self.show_panel()
+                try:
+                    import winsound
+
+                    if self.live_voice:
+                        self.live_voice.playback.suppress_for(2)
+                    winsound.PlaySound("SystemExclamation", winsound.SND_ALIAS | winsound.SND_ASYNC)
+                except (ImportError, RuntimeError):
+                    self.root.bell()
+        except (OSError, sqlite3.Error):
+            pass
+        finally:
+            self.root.after(1000, self.check_alerts)
+
     def hide_panel(self):
         if self.open_animation_id:
             self.root.after_cancel(self.open_animation_id)
@@ -291,6 +321,7 @@ class TrayApp:
         fields = {}
         for row, (label, name, initial) in enumerate((
             ("Yeni Gemini API anahtarı", "api_key", ""),
+            ("Yeni Brave arama anahtarı", "brave_search_api_key", ""),
             ("Yazılı sohbet modeli", "text_model", settings.text_model),
             ("Sesli sohbet modeli", "live_model", settings.live_model),
             ("Konuşma sonu beklemesi (ms)", "silence_ms", str(settings.silence_ms)),
@@ -300,7 +331,7 @@ class TrayApp:
             )
             value = fields[name] = tk.StringVar(value=initial)
             tk.Entry(panel, textvariable=value, bg=SURFACE, fg=TEXT, insertbackground=TEXT,
-                     relief="flat", width=34, show="*" if name == "api_key" else "").grid(
+                     relief="flat", width=34, show="*" if name.endswith("api_key") else "").grid(
                 row=row, column=1, sticky="ew", ipady=5
             )
         toggles = {}
@@ -309,32 +340,33 @@ class TrayApp:
             ("Geçiş ve uyanış animasyonları", "animations", settings.animations),
             ("Windows ile başlat", "start_with_windows", self.startup_enabled),
             ("Uyandırma sözcüklerini dinle", "wake_word_enabled", self.wake_enabled),
-        ), start=4):
+        ), start=5):
             value = toggles[name] = tk.BooleanVar(value=initial)
             tk.Checkbutton(panel, text=label, variable=value, bg=BG, fg=TEXT,
                            activebackground=BG, activeforeground=COPPER, selectcolor=SURFACE).grid(
                 row=row, column=0, columnspan=2, sticky="w", pady=3
             )
         tk.Label(panel, text="Ses: Charon · Türkçe", bg=BG, fg=DIM).grid(
-            row=8, column=0, sticky="w", pady=7
+            row=9, column=0, sticky="w", pady=7
         )
         tk.Label(panel, textvariable=self.hotkey_status, bg=BG, fg=DIM).grid(
-            row=8, column=1, sticky="e", pady=7
+            row=9, column=1, sticky="e", pady=7
         )
         if not self.installing_models:
             self.model_status.set("Whisper modeli hazır" if wake_available() else "Whisper modeli eksik")
         tk.Label(panel, textvariable=self.model_status, bg=BG, fg=DIM,
-                 wraplength=390, justify="left").grid(row=9, column=0, columnspan=2, sticky="w", pady=6)
-        self.button(panel, "Modelleri indir", self.download_models).grid(row=10, column=0, sticky="w")
+                 wraplength=390, justify="left").grid(row=10, column=0, columnspan=2, sticky="w", pady=6)
+        self.button(panel, "Modelleri indir", self.download_models).grid(row=11, column=0, sticky="w")
         error = tk.StringVar()
         tk.Label(panel, textvariable=error, bg=BG, fg=COPPER,
-                 wraplength=400, justify="left").grid(row=11, column=0, columnspan=2, sticky="w")
+                 wraplength=400, justify="left").grid(row=12, column=0, columnspan=2, sticky="w")
 
         def save():
             options = {name: value.get() for name, value in toggles.items()}
             options.update({name: value.get().strip() for name, value in fields.items()})
-            if not options["api_key"]:
-                del options["api_key"]
+            for name in ("api_key", "brave_search_api_key"):
+                if not options[name]:
+                    del options[name]
             try:
                 options["silence_ms"] = int(options["silence_ms"])
                 if not options["text_model"] or not options["live_model"]:
@@ -356,7 +388,7 @@ class TrayApp:
             window.destroy()
             self.start_wake()
 
-        self.button(panel, "Kaydet", save, fill=COPPER, foreground=BG).grid(row=10, column=1, sticky="e")
+        self.button(panel, "Kaydet", save, fill=COPPER, foreground=BG).grid(row=11, column=1, sticky="e")
         window.bind("<Escape>", lambda _: window.destroy())
 
     def download_models(self):
@@ -474,7 +506,7 @@ class TrayApp:
         self.voice_stop.clear()
         self.text_inbox = queue.Queue(maxsize=4)
         self.mic.configure(text="■")
-        voice = LiveConversation(self.assistant, self.emit, self.voice_stop, self.text_inbox)
+        voice = self.live_voice = LiveConversation(self.assistant, self.emit, self.voice_stop, self.text_inbox)
         self.launch_worker(voice.start, "voice_done")
 
     def send_text(self):
@@ -487,6 +519,10 @@ class TrayApp:
             self.apply_control(command)
             return
         if self.mode == "live":
+            if request := self.assistant.local_request(message):
+                if request[0] in ("identity", "current_time", "schedule_alert", "list_alerts", "cancel_alert", "web_search"):
+                    self.launch_worker(lambda: self.assistant.dispatch(*request), "local_result")
+                    return
             try:
                 self.text_inbox.put_nowait(message)
             except queue.Full:
@@ -558,6 +594,9 @@ class TrayApp:
                     self.show_panel()
             elif event == "details":
                 self.details(data)
+            elif event == "local_result" and data:
+                self.add_message("Jül", data.text)
+                self.details(data)
             elif event == "show":
                 self.show_panel()
             elif event == "privacy":
@@ -584,6 +623,7 @@ class TrayApp:
                     self.status.set("Uyandırma kullanılamıyor")
             elif event == "voice_done":
                 self.mode = "idle"
+                self.live_voice = None
                 self.is_speaking = False
                 self.mic.configure(text="🎙")
                 self.start_wake()
@@ -597,10 +637,29 @@ class TrayApp:
             self.root.after(50, self.poll)
 
     def shutdown(self):
+        if self.closing:
+            return
         self.closing = True
         self.wake_stop.set()
         self.voice_stop.set()
         self.hotkey_stop.set()
+        if self.open_animation_id:
+            self.root.after_cancel(self.open_animation_id)
+        if self.wake_animation_id:
+            self.root.after_cancel(self.wake_animation_id)
+        if self.root.state() != "withdrawn" and self.assistant.settings.animations:
+            self.fade_close()
+        else:
+            self.finish_shutdown()
+
+    def fade_close(self, step=0):
+        self.root.attributes("-alpha", max(0.0, 1 - step / 14))
+        if step < 14:
+            self.root.after(34, self.fade_close, step + 1)
+        else:
+            self.finish_shutdown()
+
+    def finish_shutdown(self):
         if self.tray:
             self.tray.stop()
         self.root.destroy()

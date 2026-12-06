@@ -28,7 +28,7 @@ class CalculatorTests(unittest.TestCase):
 class ToolTests(unittest.TestCase):
     def test_routes_offline_requests(self):
         launch = Mock(return_value=ActionResult("Açıldı"))
-        search = Mock(return_value=ActionResult("Araştırma"))
+        search = Mock(return_value=ActionResult("Araştırma", (("Örnek", "https://example.com"),)))
         assistant = Assistant(Settings(), search=search, launch=launch)
         self.assertEqual(assistant.chat("240 * %15").text, "Sonuç: 36")
         self.assertEqual(assistant.chat("Not Defteri aç").text, "Açıldı")
@@ -209,6 +209,40 @@ class VoiceTests(unittest.TestCase):
         voice.capture(b"audio", 0, None, None)
         self.assertTrue(voice.audio_in.empty())
 
+    def test_voice_clock_replaces_response_when_model_skips_tool(self):
+        from google.genai import types
+
+        assistant = Assistant(Settings())
+        assistant.dispatch = Mock(return_value=ActionResult("Gürcistan yerel saati 18:25."))
+        emit, stop = Mock(), Event()
+        voice = LiveConversation(assistant, emit, stop, Queue())
+
+        class Session:
+            async def receive(self):
+                yield types.LiveServerMessage(server_content={
+                    "input_transcription": {"text": "Gürcistan’da saat kaç?", "finished": True},
+                    "output_transcription": {"text": "Saat 17:25."},
+                    "model_turn": {"parts": [{"inline_data": {
+                        "data": b"fake-clock-audio", "mime_type": "audio/pcm"
+                    }}]},
+                    "turn_complete": True,
+                })
+                stop.set()
+
+        async def inline_call(callback, *args):
+            return callback(*args)
+
+        with patch("jul.voice.asyncio.to_thread", inline_call):
+            coroutine = voice.receive(Session())
+            try:
+                with self.assertRaises(StopIteration):
+                    coroutine.send(None)
+            finally:
+                coroutine.close()
+        assistant.dispatch.assert_called_once_with("current_time", {"place": "gürcistan"})
+        emit.assert_any_call("assistant", "Gürcistan yerel saati 18:25.")
+        self.assertFalse(voice.playback.playing())
+
     def test_settings_validate_vad_timeout(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "settings.json"
@@ -228,9 +262,9 @@ class VoiceTests(unittest.TestCase):
             self.assertFalse(saved.fullscreen)
 
     def test_wake_requires_complete_phrase_and_filters_short_noises(self):
-        for text in ("Uyan Jül!", "Uyan Cül.", "Wake up, Jewel."):
+        for text in ("Uyan Jül!", "Uyan Cül.", "Wake up, Jewel.", "Arise!", "Uyan", "Kalk"):
             self.assertTrue(is_wake_phrase(text))
-        for text in ("Jül", "uyan", "wake up", "bugün uyan Jül dedim"):
+        for text in ("Jül", "wake up", "bugün uyan Jül dedim"):
             self.assertFalse(is_wake_phrase(text))
         speech = WakeAudio()
         self.assertIsNone(speech.add(b"noise", 500))

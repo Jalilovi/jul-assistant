@@ -1,10 +1,19 @@
 import re
+import sqlite3
 from urllib.parse import urlsplit
 
 from .actions import ALIASES, BUILT_INS, ActionError, ActionResult, calculate, open_app, turkish_lower, weather
+from .personal import Alerts, ZONES, current_time, schedule_request
+from .search import public_search
+
+IDENTITY = "Ben Jül. Beni Sezo (Jalilovi) geliştirdi. Konuşma motorum Google Gemini."
 
 RULES = (
     "Sen Jül, Windows üzerinde çalışan bir kişisel asistansın. Türkiye Türkçesi konuş. "
+    "Jül uygulamasını Sezo (Jalilovi) geliştirdi. Google Gemini yalnızca konuşma motorundur. "
+    "Kimliğin/yapımcın sorulduğunda identity aracını çağır. Saati current_time aracından al. "
+    "Alarmlar ve hatırlatıcılar için schedule_alert, list_alerts ve cancel_alert araçlarını kullan. "
+    "Alarm veya hatırlatıcı için saat belirtilmediyse sor. Kesinleşmemiş işlem için başarılı deme. "
     "Sesin doğal, sakin ve erkek sesidir. Tek bir sesle, kısa ve anlaşılır cevap ver. "
     "Dolgu seslerini, arka plan konuşmalarını ve kendi sözlerini taklit etme. "
     "Hesaplamada calculate, gerçek hava verisinde weather, güncel veya kaynak isteyen "
@@ -21,11 +30,11 @@ RULES = (
 )
 
 
-def declaration(tool_name, description, **properties):
+def declaration(tool_name, description, optional=(), **properties):
     return {"name": tool_name, "description": description, "parameters": {
         "type": "OBJECT", "properties": {key: {"type": "STRING", "description": value}
                                          for key, value in properties.items()},
-        "required": list(properties),
+        "required": [key for key in properties if key not in optional],
     }}
 
 
@@ -35,6 +44,15 @@ TOOLS = [{"function_declarations": [
                 day="Tam olarak bugün veya yarın"),
     declaration("web_search", "Güncel bilgi ve kaynak araştırması", query="Web arama sorusu"),
     declaration("open_app", "Adıyla yüklü Windows uygulaması aç", name="Uygulamanın görünen adı"),
+    declaration("identity", "Jül uygulamasının geliştiricisini söyle"),
+    declaration("current_time", "Gerçek yerel saat. Yer belirtilmezse bilgisayarın saatini ver",
+                optional=("place",), place="Şehir veya ülke adı"),
+    declaration("schedule_alert", "Yerel alarm veya hatırlatıcı kur. Dakika veya saat ver",
+                optional=("label", "minutes", "clock", "day"), kind="alarm ya da reminder",
+                label="Hatırlatılacak konu", minutes="Şu andan itibaren tam dakika",
+                clock="24 saat biçiminde HH:MM", day="bugün, yarın veya boş"),
+    declaration("list_alerts", "Bekleyen alarm ve hatırlatıcıları listele"),
+    declaration("cancel_alert", "Bekleyen alarmı veya hatırlatıcıyı iptal et", alert_id="Kayıt numarası"),
 ]}]
 LIVE_TOOLS = [{"function_declarations": [*TOOLS[0]["function_declarations"],
     declaration("assistant_control", "Jül uygulamasının yerel denetimi",
@@ -54,7 +72,7 @@ def control_command(message):
     text = re.sub(r"^(?:(?:peki|lütfen|jül)[, ]+)+", "", text)
     text = re.sub(r"\s+(?:peki|lütfen)$", "", text)
     end = r"kapat(?:abilir misin|ır mısın)?"
-    if re.fullmatch(rf"(?:kendini|jül[’']?ü|jül uygulamasını) {end}|çıkış yap(?:abilir misin)?", text):
+    if re.fullmatch(rf"(?:kendini|jül[’']?ü|jül uygulamasını) {end}|kapan|çıkış yap(?:abilir misin)?", text):
         return "quit"
     if re.fullmatch(rf"(?:mikrofon(?:u|umu|unu)?|(?:jül[’']?ün) mikrofonunu) {end}", text):
         return "mute"
@@ -86,11 +104,13 @@ def provider_error(exc):
 
 
 class Assistant:
-    def __init__(self, settings, forecast=weather, search=None, launch=open_app):
+    def __init__(self, settings, forecast=weather, search=None, launch=open_app, alerts=None):
         self.settings = settings
         self.forecast = forecast
         self.search = search or self.grounded_search
         self.launch = launch
+        self.alerts = alerts or Alerts()
+        self.last_query = ""
         self.city = ""
         self.history = []
 
@@ -107,7 +127,19 @@ class Assistant:
                 query = args["query"]
                 if not isinstance(query, str) or not 1 <= len(query.strip()) <= 600:
                     raise ActionError("Araştırmak istediğin konuyu kısaca yaz.")
-                return self.search(query)
+                self.last_query = query
+                result = self.search(query)
+                return result if result.sources else public_search(query, self.settings.brave_search_api_key)
+            if tool == "identity":
+                return ActionResult(IDENTITY)
+            if tool == "current_time":
+                return current_time(args.get("place", ""))
+            if tool == "schedule_alert":
+                return self.alerts.add(args)
+            if tool == "list_alerts":
+                return self.alerts.list()
+            if tool == "cancel_alert":
+                return self.alerts.cancel(args["alert_id"])
             if tool == "open_app":
                 return self.launch(args["name"])
             raise ActionError("Bu araç kullanılamıyor.")
@@ -115,11 +147,28 @@ class Assistant:
             return ActionResult(str(exc))
         except (KeyError, TypeError, AttributeError):
             return ActionResult("İşlemin parametrelerini anlayamadım.")
+        except sqlite3.Error:
+            return ActionResult("Yerel alarm ve hatırlatıcı dosyasına erişemedim.")
         except OSError:
             return ActionResult("İşlem tamamlanamadı. Bağlantını kontrol edip tekrar dene.")
 
     def local_request(self, message):
         folded = turkish_lower(message)
+        if re.search(r"\b(?:kendini tanıt|özünü təqdim elə|sen kimsin|sən kimsən|adın ne|yapımcın kim|geliştiricin kim|"
+                     r"seni kim (?:yaptı|geliştirdi|yarattı|kodladı)|səni kim (?:yaradıb|hazırlayıb))\b", folded):
+            return "identity", {}
+        if match := re.search(r"\b(?:şu an\s+)?(?:saat kaç|saat neçə)\b", folded):
+            prefix = folded[:match.start()].strip()
+            place = ""
+            for known in ZONES:
+                if re.search(rf"\b{re.escape(known)}(?:['’]?(?:da|de|ta|te))?$", prefix):
+                    place = known
+                    break
+            if not place and (city := re.search(r"([^?!.,]+?)['’](?:da|de|ta|te)$", prefix)):
+                place = re.sub(r"^(?:peki|ve)\s+", "", city[1]).strip()
+            return "current_time", {"place": place}
+        if request := schedule_request(message):
+            return request
         if match := re.fullmatch(r"(.+?)\s+hesapla[.!?]?", message, re.IGNORECASE):
             return "calculate", {"expression": match[1]}
         if re.fullmatch(r"[\d.,%×÷−\s()+*/-]+", message) and any(c.isdigit() for c in message):
@@ -131,6 +180,14 @@ class Assistant:
             return "weather", {"city": self.city, "day": folded.split()[-1].strip(".!?")}
         if match := re.fullmatch(r"(?:webde|internette)\s+(.+?)\s+(?:ara|araştır)[.!?]?", message, re.IGNORECASE):
             return "web_search", {"query": match[1]}
+        if match := re.fullmatch(r"(?:webde|internette)\s+(.+?)\s+(?:arar|araştırır) mısın[.!?]?", folded):
+            return "web_search", {"query": match[1]}
+        if match := re.fullmatch(r"(?:webde|internette)\s+(?:ara|araştır|arar mısın)[:? ]+(.+)", folded):
+            return "web_search", {"query": match[1].strip()}
+        if match := re.fullmatch(r"(.+?)\s+(?:webde|internette)\s+(?:ara|araştır)[.!?]?", folded):
+            return "web_search", {"query": match[1]}
+        if self.last_query and re.fullmatch(r"(?:sen\s+)?(?:arar mısın|tekrar ara)[.!?]?", folded):
+            return "web_search", {"query": self.last_query}
         if match := re.fullmatch(r"(?:peki[, ]+)?(.+?)\s+aç(?:ar mısın|abilir misin)?[.!?]?", folded):
             name = re.sub(r"['’](?:y?[ıiuü]|n[ıiuü])$", "", match[1])
             if not self.settings.api_key or name in ALIASES or name in BUILT_INS:

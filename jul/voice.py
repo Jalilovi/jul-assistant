@@ -72,6 +72,10 @@ class Playback:
         with self.lock:
             return bool(self.chunks or self.pending)
 
+    def suppress_for(self, seconds):
+        with self.lock:
+            self.quiet_after = max(self.quiet_after, time.monotonic() + seconds)
+
     def callback(self, outdata, frames, timing, status):
         with self.lock:
             while self.chunks and len(self.pending) < len(outdata):
@@ -80,7 +84,8 @@ class Playback:
             del self.pending[:len(chunk)]
             if chunk:
                 delay = max(0, timing.outputBufferDacTime - timing.currentTime) if timing else 0
-                self.quiet_after = time.monotonic() + delay + len(chunk) / (2 * OUTPUT_RATE) + ECHO_TAIL
+                self.quiet_after = max(self.quiet_after,
+                                       time.monotonic() + delay + len(chunk) / (2 * OUTPUT_RATE) + ECHO_TAIL)
         outdata[:] = chunk + bytes(len(outdata) - len(chunk))
 
 
@@ -97,6 +102,7 @@ class LiveConversation:
         self.user_was_shown = False
         self.last_activity = time.monotonic()
         self.resume_handle = None
+        self.handled = set()
 
     def capture(self, data, frames, timing, status):
         if not self.stop.is_set() and not self.playback.blocks_microphone():
@@ -158,6 +164,7 @@ class LiveConversation:
             self.assistant.history = history[-12:]
         self.user_text = self.reply_text = ""
         self.user_was_shown = False
+        self.handled.clear()
         self.playback.finish()
         if not self.playback.blocks_microphone():
             self.emit("status", "Dinliyor")
@@ -199,12 +206,15 @@ class LiveConversation:
                                 return
                             result_text = "Yerel komut ses dökümünde doğrulanamadı. İşlem yapılmadı."
                         else:
+                            local = self.assistant.local_request(self.user_text)
+                            args = local[1] if local and local[0] == call.name else dict(call.args or {})
                             result = await asyncio.to_thread(
-                                self.assistant.dispatch, call.name, dict(call.args or {})
+                                self.assistant.dispatch, call.name, args
                             )
                             result_text = result.text
                             if result.card or result.sources:
                                 self.emit("details", result)
+                            self.handled.add(call.name)
                         responses.append(types.FunctionResponse(
                             id=call.id, name=call.name, response={"result": result_text}
                         ))
@@ -220,10 +230,22 @@ class LiveConversation:
                     return
                 if content.output_transcription and content.output_transcription.text:
                     self.reply_text = append_transcript(self.reply_text, content.output_transcription.text)
-                if audio := msg.data:
+                local = self.assistant.local_request(self.user_text)
+                required = local and local[0] in (
+                    "identity", "current_time", "schedule_alert", "list_alerts", "cancel_alert", "web_search"
+                )
+                fallback = required and local[0] not in self.handled
+                if msg.data and not fallback:
+                    audio = msg.data
                     self.playback.add(audio)
                     self.discard_audio()
                 if content.turn_complete:
+                    if fallback:
+                        self.playback.clear()
+                        result = await asyncio.to_thread(self.assistant.dispatch, *local)
+                        self.reply_text = result.text
+                        if result.card or result.sources:
+                            self.emit("details", result)
                     self.finish_turn()
 
     async def monitor(self):
@@ -284,6 +306,7 @@ class LiveConversation:
                     raise
                 self.user_text = self.reply_text = ""
                 self.user_was_shown = False
+                self.handled.clear()
                 self.discard_audio()
                 self.emit("playback", "")
                 self.emit("status", "Gemini’ye yeniden bağlanıyor")
