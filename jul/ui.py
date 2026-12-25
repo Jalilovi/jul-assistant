@@ -7,7 +7,7 @@ from tkinter import messagebox
 import webbrowser
 
 from .assistant import CONTROL_MESSAGES, Assistant, control_command
-from .settings import Settings
+from .settings import Settings, SettingsFileError
 from .voice import LiveConversation
 from .wake_models import WakeDetector, install_models, wake_available
 from .windows import acquire_instance, get_preference, listen_hotkey, set_preference, set_windows_startup
@@ -372,6 +372,9 @@ class TrayApp:
                 if not options["text_model"] or not options["live_model"]:
                     raise ValueError()
                 self.assistant.settings = Settings.save(options)
+            except SettingsFileError:
+                error.set("Gemini_API.json bozuk. Dosyanın üzerine yazılmadı. Yedeğini alıp örnek JSON ile karşılaştır.")
+                return
             except (ValueError, OSError):
                 error.set("Model adlarını ve 700–2000 ms aralığını kontrol et. Ayarlar kaydedilemedi.")
                 return

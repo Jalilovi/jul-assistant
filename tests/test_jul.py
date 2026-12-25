@@ -8,7 +8,7 @@ from urllib.error import URLError
 
 from jul.actions import ActionError, ActionResult, calculate, open_app, packaged_apps, weather
 from jul.assistant import Assistant, control_command, provider_error
-from jul.settings import Settings
+from jul.settings import Settings, SettingsFileError
 from jul.voice import LiveConversation, Playback, ReconnectLive, append_transcript, live_config
 from jul.wake_models import WakeAudio, is_wake_phrase
 
@@ -260,6 +260,16 @@ class VoiceTests(unittest.TestCase):
             self.assertEqual(saved.api_key, "example")
             self.assertEqual(saved.text_model, "gemini-3.5-flash-lite")
             self.assertFalse(saved.fullscreen)
+
+    def test_settings_save_preserves_corrupt_or_non_object_config(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            for original in ('{"api_key": "example", broken', '["not an object"]'):
+                with self.subTest(original=original):
+                    path.write_text(original, encoding="utf-8")
+                    with self.assertRaises(SettingsFileError):
+                        Settings.save({"fullscreen": False}, path)
+                    self.assertEqual(path.read_text(encoding="utf-8"), original)
 
     def test_wake_requires_complete_phrase_and_filters_short_noises(self):
         for text in ("Uyan Jül!", "Uyan Cül.", "Wake up, Jewel.", "Arise!", "Uyan", "Kalk"):

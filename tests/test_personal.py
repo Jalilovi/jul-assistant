@@ -37,6 +37,27 @@ class PersonalTests(unittest.TestCase):
             self.assertEqual(restarted.pop_due(), [(1, "reminder", "biyoloji çalışmayı")])
             self.assertEqual(store.pop_due(), [])
 
+    def test_only_affirmative_requests_create_alerts(self):
+        now = datetime(2026, 12, 6, 18, 10, tzinfo=timezone.utc)
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "alerts.sqlite3"
+            assistant = Assistant(Settings(), alerts=Alerts(path, now=lambda: now))
+            for message in (
+                "Beş dakika sonra biyoloji çalışmayı hatırlatma.",
+                "Yarın saat 07:00 alarm kurmak istemiyorum.",
+                "Yarın saat 07:00 alarm kurmalı mıyım?",
+            ):
+                with self.subTest(message=message):
+                    self.assertIsNone(assistant.local_request(message))
+            self.assertFalse(path.exists())
+            assistant.chat("Beş dakika sonra biyoloji çalışmayı hatırlatabilir misin?")
+            result = assistant.chat("Yarın saat 07:00 için alarm kurabilir misin?")
+            rows = assistant.alerts.list().text
+            self.assertIn("biyoloji çalışmayı", rows)
+            self.assertNotIn("hatırlatabilir misin", rows)
+            self.assertIn("07:00", result.text)
+            self.assertIn("Alarm", rows)
+
     def test_search_uses_sources_when_gemini_search_unavailable(self):
         assistant = Assistant(Settings(), search=Mock(return_value=ActionResult("Ulaşılamadı")))
         request = Mock(return_value={"pages": [

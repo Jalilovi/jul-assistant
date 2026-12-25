@@ -132,7 +132,7 @@ def packaged_apps():
              "[Console]::OutputEncoding=[Text.UTF8Encoding]::new(); "
              "@(Get-StartApps | Select-Object Name,AppID) | ConvertTo-Json -Compress"],
             capture_output=True, encoding="utf-8-sig", errors="replace", timeout=12, check=True,
-            creationflags=subprocess.CREATE_NO_WINDOW,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         rows = json.loads(process.stdout)
     except (AttributeError, OSError, ValueError, subprocess.SubprocessError):

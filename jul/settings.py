@@ -9,6 +9,10 @@ LOCAL_CONFIG = ROOT / "Gemini_API.json"
 DEFAULT_TEXT_MODEL = "gemini-3.5-flash-lite"
 
 
+class SettingsFileError(ValueError):
+    """Existing settings cannot be read safely; preserve the original file."""
+
+
 @dataclass(frozen=True)
 class Settings:
     api_key: str = ""
@@ -49,10 +53,12 @@ class Settings:
     def save(options, path=LOCAL_CONFIG):
         try:
             data = json.loads(path.read_text(encoding="utf-8-sig"))
-        except (FileNotFoundError, ValueError):
+        except FileNotFoundError:
             data = {}
+        except ValueError as exc:
+            raise SettingsFileError("Mevcut ayar dosyası geçerli JSON değil.") from exc
         if not isinstance(data, dict):
-            data = {}
+            raise SettingsFileError("Mevcut ayarlar bir JSON nesnesi olmalı.")
         data.update(options)
         temporary = None
         try:
