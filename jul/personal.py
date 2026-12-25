@@ -50,8 +50,12 @@ def schedule_request(text):
         return "list_alerts", {}
     if match := re.fullmatch(r"(?:alarmı|hatırlatıcıyı|anımsatıcıyı|bildirimi) #?(\d+) (?:sil|iptal et)", text):
         return "cancel_alert", {"alert_id": match[1]}
-    is_alarm = bool(re.search(r"\balarm", text))
-    is_reminder = bool(re.search(r"hatırlat|anımsat", text))
+    # Only explicit affirmative requests may make a local change. A mention of
+    # an alarm or reminder in a question or a negative sentence is not consent.
+    alarm_command = r"alarm(?:ı)?\s+(?:kur|ayarla)(?:abilir misin|yabilir misin|ar mısın|r mısın)?"
+    reminder_command = r"(?:hatırlat|anımsat)(?:abilir misin|ır mısın)?"
+    is_alarm = bool(re.search(r"\b" + alarm_command + r"$", text))
+    is_reminder = bool(re.search(r"\b" + reminder_command + r"$", text))
     if not (is_alarm or is_reminder):
         return None
     relative = re.search(r"\b(\d+|" + "|".join(NUMBERS) + r")\s+(dakika|saat)\s+sonra\b", text)
@@ -61,7 +65,7 @@ def schedule_request(text):
         return None
     match = relative or absolute
     original = text[match.end():].strip(" ,")
-    label = re.sub(r"\s*(?:bana\s+)?(?:hatırlat|anımsat)(?:ır mısın)?$", "", original)
+    label = re.sub(r"(?:^|\s+)(?:bana\s+)?" + reminder_command + r"$", "", original)
     args = {"kind": kind, "label": label if kind == "reminder" else ""}
     if relative:
         number, unit = relative.groups()

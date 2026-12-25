@@ -49,10 +49,10 @@ class Settings:
     def save(options, path=LOCAL_CONFIG):
         try:
             data = json.loads(path.read_text(encoding="utf-8-sig"))
-        except (FileNotFoundError, ValueError):
+        except FileNotFoundError:
             data = {}
         if not isinstance(data, dict):
-            data = {}
+            raise ValueError("Ayarlar bir JSON nesnesi olmalı.")
         data.update(options)
         temporary = None
         try:
