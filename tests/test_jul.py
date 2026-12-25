@@ -8,7 +8,7 @@ from urllib.error import URLError
 
 from jul.actions import ActionError, ActionResult, calculate, open_app, packaged_apps, weather
 from jul.assistant import Assistant, control_command, provider_error
-from jul.settings import Settings
+from jul.settings import Settings, SettingsFileError
 from jul.voice import LiveConversation, Playback, ReconnectLive, append_transcript, live_config
 from jul.wake_models import WakeAudio, is_wake_phrase
 
@@ -267,7 +267,7 @@ class VoiceTests(unittest.TestCase):
             for original in ('{"api_key": "example", broken', '["not an object"]'):
                 with self.subTest(original=original):
                     path.write_text(original, encoding="utf-8")
-                    with self.assertRaises(ValueError):
+                    with self.assertRaises(SettingsFileError):
                         Settings.save({"fullscreen": False}, path)
                     self.assertEqual(path.read_text(encoding="utf-8"), original)
 
